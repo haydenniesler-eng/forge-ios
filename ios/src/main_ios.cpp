@@ -38,6 +38,9 @@ struct AppState {
     SDL_GLContext glCtx = nullptr;
     int width = 1280;
     int height = 720;
+    int logW = 1280;
+    int logH = 720;
+    GLint screenFbo = 0;
     bool running = true;
 
     Scene scene;
@@ -269,21 +272,21 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
         ev.type != SDL_EVENT_FINGER_UP) {
         return;
     }
-    const float fx = ev.tfinger.x * (float)s.width;
-    const float fy = ev.tfinger.y * (float)s.height;
+    const float fx = ev.tfinger.x * (float)s.logW;
+    const float fy = ev.tfinger.y * (float)s.logH;
     const SDL_FingerID fid = ev.tfinger.fingerID;
 
-    const float pad = (float)s.height * 0.06f;
-    const float stickR = (float)s.height * 0.145f;
-    const float jumpR = (float)s.height * 0.115f;
-    const glm::vec2 jumpC((float)s.width - pad - jumpR, (float)s.height - pad - jumpR);
+    const float pad = (float)s.logH * 0.06f;
+    const float stickR = (float)s.logH * 0.145f;
+    const float jumpR = (float)s.logH * 0.115f;
+    const glm::vec2 jumpC((float)s.logW - pad - jumpR, (float)s.logH - pad - jumpR);
 
     if (ev.type == SDL_EVENT_FINGER_DOWN) {
 #ifdef FORGE_EDITOR_MOBILE
         if (!s.isEditorPlaying) {
-            const float br = (float)s.height * 0.068f;
-            const glm::vec2 upC(pad + stickR * 2.55f, (float)s.height - pad - br * 2.4f);
-            const glm::vec2 dnC(pad + stickR * 2.55f, (float)s.height - pad - br * 0.8f);
+            const float br = (float)s.logH * 0.068f;
+            const glm::vec2 upC(pad + stickR * 2.55f, (float)s.logH - pad - br * 2.4f);
+            const glm::vec2 dnC(pad + stickR * 2.55f, (float)s.logH - pad - br * 0.8f);
             if (glm::length(glm::vec2(fx, fy) - upC) <= br * 1.3f) {
                 s.flyUpId = fid;
                 s.flyUp = true;
@@ -302,7 +305,7 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
             return;
         }
 
-        if (fx < (float)s.width * 0.42f && !s.stickActive) {
+        if (fx < (float)s.logW * 0.42f && !s.stickActive) {
             s.stickId = fid;
             s.stickActive = true;
             s.stickOrigin = {fx, fy};
@@ -402,13 +405,18 @@ void drawFrame(AppState& s, float dt) {
     }
 #endif
 
+    // On iOS UIKit/EAGL, the window renders to a non-zero FBO created by SDL3 (NOT FBO 0).
+    if (s.screenFbo == 0) {
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s.screenFbo);
+    }
+
     const int rw = std::max((int)(s.width * s.renderScale), 1);
     const int rh = std::max((int)(s.height * s.renderScale), 1);
     s.renderer.resize(rw, rh);
     s.renderer.render(s.scene, s.camera, s.waterTime, s.impulses);
     s.impulses.clear();
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)s.screenFbo);
     glViewport(0, 0, s.width, s.height);
     glClearColor(0.05f, 0.06f, 0.08f, 1.f);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -692,6 +700,7 @@ void drawFrame(AppState& s, float dt) {
     }
 
     ImGui::Render();
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)s.screenFbo);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     SDL_GL_SwapWindow(s.window);
 }
@@ -733,6 +742,8 @@ int main(int, char**) {
     }
     SDL_GL_MakeCurrent(s.window, s.glCtx);
     SDL_GL_SetSwapInterval(1);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s.screenFbo);
+    SDL_GetWindowSize(s.window, &s.logW, &s.logH);
     SDL_GetWindowSizeInPixels(s.window, &s.width, &s.height);
 
     s.renderer.init();
@@ -742,7 +753,7 @@ int main(int, char**) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
-    const float uiScale = std::clamp((float)s.height / 480.f, 1.25f, 2.6f);
+    const float uiScale = std::clamp((float)s.logH / 360.f, 0.85f, 1.45f);
     io.FontGlobalScale = uiScale;
     applyTheme(uiScale);
     ImGui_ImplSDL3_InitForOpenGL(s.window, s.glCtx);
@@ -756,7 +767,8 @@ int main(int, char**) {
         while (SDL_PollEvent(&ev)) {
             ImGui_ImplSDL3_ProcessEvent(&ev);
             if (ev.type == SDL_EVENT_QUIT) s.running = false;
-            else if (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+            else if (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || ev.type == SDL_EVENT_WINDOW_RESIZED) {
+                SDL_GetWindowSize(s.window, &s.logW, &s.logH);
                 SDL_GetWindowSizeInPixels(s.window, &s.width, &s.height);
             } else {
                 handleTouchEvent(s, ev);
