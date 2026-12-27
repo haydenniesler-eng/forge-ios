@@ -59,6 +59,7 @@ set(FORGE_ENGINE_SRCS
     "${FORGE_ROOT}/engine/src/Animation.cpp"
     "${FORGE_ROOT}/engine/src/Character.cpp"
     "${FORGE_ROOT}/engine/src/Picking.cpp"
+    "${FORGE_ROOT}/engine/src/TextureGen.cpp"
     "${FORGE_ROOT}/engine/src/StbImpl.cpp"
 )
 

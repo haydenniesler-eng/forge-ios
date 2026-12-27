@@ -37,6 +37,15 @@ static unsigned compile(unsigned type, const std::string& src, std::string& err,
         if (semi != std::string::npos) patched.erase(cpos, semi - cpos + 1);
         else break;
     }
+    // Optimize underwater sun raymarch on mobile GPUs (28 -> 10 steps with jittered sampling = ~3x faster)
+    const size_t rpos = patched.find("const int kSteps = 28;");
+    if (rpos != std::string::npos) {
+        patched.replace(rpos, 22, "const int kSteps = 10;");
+    }
+    const size_t mdpos = patched.find("float maxDist = 48.0;");
+    if (mdpos != std::string::npos) {
+        patched.replace(mdpos, 21, "float maxDist = 32.0;");
+    }
     const char* c = patched.c_str();
 #else
     const char* c = src.c_str();

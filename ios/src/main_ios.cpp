@@ -27,6 +27,7 @@
 #include "engine/Physics.h"
 #include "engine/Renderer.h"
 #include "engine/Scene.h"
+#include "engine/TextureGen.h"
 #include "engine/Water.h"
 
 using namespace engine;
@@ -74,6 +75,11 @@ struct AppState {
     int edTool = 0; // 0 Move, 1 Rotate, 2 Scale
     float edStep = 1.0f;
     int matGenSeed = 1;
+    MaterialRecipe matRecipe{};
+    int matPresetIdx = -1;
+    GLuint prevColorTex = 0, prevRoughTex = 0, prevNormTex = 0;
+    bool prevDirty = true;
+    std::string matStatus;
     EntityId selectedId = kNoEntity;
     glm::vec3 editorCamPos{0.f, 11.f, 22.f};
     float editorCamYaw = 0.f;
@@ -95,6 +101,9 @@ struct AppState {
     SDL_FingerID jumpId = 0;
     bool jumpHeld = false;
     bool diveHeld = false;
+    std::vector<std::pair<SDL_FingerID, glm::vec2>> activeFingers;
+    bool pinching = false;
+    float pinchLastDist = 0.f;
 };
 
 void applyGraphics(AppState& s) {
@@ -300,6 +309,13 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
     const glm::vec2 jumpC((float)s.logW - pad - jumpR, (float)s.logH - pad - jumpR);
 
     if (ev.type == SDL_EVENT_FINGER_DOWN) {
+        s.activeFingers.push_back({fid, {fx, fy}});
+        if (s.activeFingers.size() == 2) {
+            s.pinching = true;
+            s.pinchLastDist = glm::length(s.activeFingers[0].second - s.activeFingers[1].second);
+            s.lookActive = false;
+            return;
+        }
 #ifdef FORGE_EDITOR_MOBILE
         if (!s.isEditorPlaying) {
             const float br = (float)s.logH * 0.068f;
@@ -337,6 +353,23 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
             s.lookLast = {fx, fy};
         }
     } else if (ev.type == SDL_EVENT_FINGER_MOTION) {
+        for (auto& p : s.activeFingers) {
+            if (p.first == fid) { p.second = {fx, fy}; break; }
+        }
+        if (s.pinching && s.activeFingers.size() >= 2) {
+            const float dist = glm::length(s.activeFingers[0].second - s.activeFingers[1].second);
+            const float delta = dist - s.pinchLastDist;
+            s.pinchLastDist = dist;
+#ifdef FORGE_EDITOR_MOBILE
+            if (!s.isEditorPlaying) {
+                s.editorCamPos += s.camera.forward() * (delta * 0.08f);
+            } else
+#endif
+            {
+                s.orbitDist = std::clamp(s.orbitDist - delta * 0.055f, 4.f, 36.f);
+            }
+            return;
+        }
         if (s.stickActive && fid == s.stickId) {
             glm::vec2 d(fx - s.stickOrigin.x, s.stickOrigin.y - fy);
             const float len = glm::length(d);
@@ -357,6 +390,11 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
             }
         }
     } else if (ev.type == SDL_EVENT_FINGER_UP) {
+        s.activeFingers.erase(
+            std::remove_if(s.activeFingers.begin(), s.activeFingers.end(),
+                           [&](const auto& p) { return p.first == fid; }),
+            s.activeFingers.end());
+        if (s.activeFingers.size() < 2) s.pinching = false;
         if (s.stickActive && fid == s.stickId) {
             s.stickActive = false;
             s.stickVec = {0.f, 0.f};
@@ -707,64 +745,94 @@ void drawFrame(AppState& s, float dt) {
                 if (!sel) {
                     ImGui::TextDisabled("Select an object in Scene first.");
                 } else {
-                    ImGui::Text("Material: %s", sel->name.c_str());
-                    ImGui::Separator();
-                    ImGui::TextDisabled("PRESETS");
-                    auto preset = [&](const char* lbl, glm::vec3 col, float met, float rgh, float tr, float em, int pat, glm::vec3 c2) {
-                        if (ImGui::Button(lbl)) {
-                            sel->color = col; sel->metallic = met; sel->roughness = rgh;
-                            sel->transparency = tr; sel->emissive = em;
-                            if (pat == 0) { sel->material = 0; }
-                            else {
-                                Material m; m.name = lbl; m.color = col; m.color2 = c2;
-                                m.metallic = met; m.roughness = rgh; m.transparency = tr;
-                                m.emissive = em; m.pattern = pat;
-                                sel->material = s.scene.addMaterial(m);
+                    auto uploadPreview = [](GLuint& tex, int sz, const std::vector<unsigned char>& rgb) {
+                        if (!tex) glGenTextures(1, &tex);
+                        glBindTexture(GL_TEXTURE_2D, tex);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+                        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, sz, sz, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+                    };
+
+                    const auto& recipes = builtinRecipes();
+                    const char* curPreset = (s.matPresetIdx >= 0 && s.matPresetIdx < (int)recipes.size())
+                        ? recipes[s.matPresetIdx].name.c_str() : "Start from a preset...";
+                    if (ImGui::BeginCombo("##MatPreset", curPreset)) {
+                        for (int i = 0; i < (int)recipes.size(); ++i) {
+                            if (ImGui::Selectable(recipes[i].name.c_str(), s.matPresetIdx == i)) {
+                                s.matPresetIdx = i;
+                                s.matRecipe = recipes[i];
+                                s.prevDirty = true;
                             }
                         }
-                    };
-                    preset("Gold",    {1.0f, 0.78f, 0.28f}, 1.f, 0.14f, 0.f, 0.f, 0, glm::vec3(0.f)); ImGui::SameLine();
-                    preset("Chrome",  {0.95f, 0.95f, 0.98f}, 1.f, 0.05f, 0.f, 0.f, 0, glm::vec3(0.f)); ImGui::SameLine();
-                    preset("Plastic", {0.90f, 0.22f, 0.22f}, 0.f, 0.25f, 0.f, 0.f, 0, glm::vec3(0.f));
-                    preset("Brick",   {0.72f, 0.24f, 0.20f}, 0.f, 0.85f, 0.f, 0.f, 3, {0.78f, 0.76f, 0.72f}); ImGui::SameLine();
-                    preset("Wood",    {0.52f, 0.34f, 0.18f}, 0.f, 0.78f, 0.f, 0.f, 2, {0.36f, 0.22f, 0.10f}); ImGui::SameLine();
-                    preset("Stone",   {0.56f, 0.56f, 0.58f}, 0.f, 0.88f, 0.f, 0.f, 4, {0.35f, 0.35f, 0.38f});
-                    preset("Glass",   {0.75f, 0.90f, 0.98f}, 0.f, 0.05f, 0.65f, 0.f, 0, glm::vec3(0.f)); ImGui::SameLine();
-                    preset("Neon",    {0.10f, 0.95f, 0.68f}, 0.f, 0.20f, 0.f, 3.0f, 0, glm::vec3(0.f));
-                    ImGui::Separator();
+                        ImGui::EndCombo();
+                    }
 
-                    ImGui::TextDisabled("PROCEDURAL GENERATOR");
-                    static const char* kPat[6] = {"None", "Checker", "Stripes", "Bricks", "Noise", "Face"};
-                    Material* mat = s.scene.findMaterial(sel->material);
-                    int pat = mat ? mat->pattern : 0;
-                    if (ImGui::Combo("Pattern", &pat, kPat, 6)) {
-                        if (pat == 0) sel->material = 0;
-                        else {
-                            Material nm = mat ? *mat : Material{};
-                            nm.name = kPat[pat]; nm.color = sel->color; nm.pattern = pat;
-                            nm.roughness = sel->roughness; nm.metallic = sel->metallic;
-                            sel->material = s.scene.addMaterial(nm);
-                            mat = s.scene.findMaterial(sel->material);
+                    char mname[64];
+                    std::snprintf(mname, sizeof(mname), "%s", s.matRecipe.name.c_str());
+                    if (ImGui::InputText("Name", mname, sizeof(mname))) s.matRecipe.name = mname;
+
+                    static const char* kKinds[8] = {"noise", "stone", "bricks", "planks", "tiles", "metal", "rust", "fabric"};
+                    static const char* kKindLbl[8] = {
+                        "Noise / organic", "Stone / cobble / cracks", "Bricks", "Wood planks",
+                        "Tiles", "Brushed metal", "Rust", "Fabric"
+                    };
+                    int kindIdx = 1;
+                    for (int i = 0; i < 8; ++i) if (s.matRecipe.type == kKinds[i]) kindIdx = i;
+                    if (ImGui::Combo("Kind", &kindIdx, kKindLbl, 8)) {
+                        s.matRecipe.type = kKinds[kindIdx];
+                        s.prevDirty = true;
+                    }
+
+                    bool ch = false;
+                    ch |= ImGui::ColorEdit3("Main color", &s.matRecipe.colorA.x);
+                    ch |= ImGui::ColorEdit3("Second color", &s.matRecipe.colorB.x);
+                    ch |= ImGui::ColorEdit3("Accent", &s.matRecipe.colorC.x);
+                    ch |= ImGui::SliderFloat("Pattern scale", &s.matRecipe.scale, 1.f, 12.f, "%.0f");
+                    ch |= ImGui::SliderFloat("Color variation", &s.matRecipe.contrast, 0.f, 2.f);
+                    ch |= ImGui::SliderFloat("Fine detail", &s.matRecipe.detail, 0.f, 1.f);
+                    ch |= ImGui::SliderFloat("Wear / dirt", &s.matRecipe.wear, 0.f, 1.f);
+                    ch |= ImGui::SliderFloat("Bump", &s.matRecipe.bump, 0.f, 3.f);
+                    ch |= ImGui::SliderFloat("Metallic", &s.matRecipe.metallic, 0.f, 1.f);
+                    ch |= ImGui::DragInt("Seed", &s.matRecipe.seed, 1, 1, 9999);
+                    if (ch) s.prevDirty = true;
+
+                    if (s.prevDirty || !s.prevColorTex) {
+                        MaterialRecipe prev = s.matRecipe;
+                        prev.size = 128; // Fast live preview on mobile
+                        MaterialMaps maps = generateMaps(prev);
+                        uploadPreview(s.prevColorTex, maps.size, maps.color);
+                        uploadPreview(s.prevRoughTex, maps.size, maps.roughness);
+                        uploadPreview(s.prevNormTex,  maps.size, maps.normal);
+                        s.prevDirty = false;
+                    }
+
+                    const float th = std::min((pw - 44.f * uis) / 3.f, 92.f * uis);
+                    ImGui::TextDisabled("Color / Roughness / Normal");
+                    ImGui::Image((ImTextureID)(intptr_t)s.prevColorTex, ImVec2(th, th)); ImGui::SameLine();
+                    ImGui::Image((ImTextureID)(intptr_t)s.prevRoughTex, ImVec2(th, th)); ImGui::SameLine();
+                    ImGui::Image((ImTextureID)(intptr_t)s.prevNormTex,  ImVec2(th, th));
+
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.00f, 0.68f, 0.42f, 1.f));
+                    if (ImGui::Button("Generate & Apply to Object", ImVec2(-1.f, 36.f * uis))) {
+                        char* pref = SDL_GetPrefPath("Forge", "Materials");
+                        std::string dir = pref ? std::string(pref) : ".";
+                        if (pref) SDL_free(pref);
+                        MaterialRecipe gen = s.matRecipe;
+                        gen.size = 256; // Fast, crisp mobile PBR maps
+                        Material out;
+                        std::string err;
+                        if (generateMaterial(gen, dir, out, err)) {
+                            sel->material = s.scene.addMaterial(out);
+                            s.matStatus = "Applied: " + out.name;
+                        } else {
+                            s.matStatus = "Error: " + err;
                         }
                     }
-                    if (mat) {
-                        ImGui::ColorEdit3("Color 2", &mat->color2.x);
-                        ImGui::SliderFloat("Tile Scale", &mat->patternScale, 0.2f, 8.f);
-                    }
-                    if (ImGui::Button("Generate Random Material", ImVec2(-1.f, 32.f * uis))) {
-                        ++s.matGenSeed;
-                        auto h = [](int n) { float x = std::sin((float)n * 127.1f) * 43758.5453f; return x - std::floor(x); };
-                        Material gm;
-                        gm.name = "Generated_" + std::to_string(s.matGenSeed);
-                        gm.color = {h(s.matGenSeed * 3 + 1), h(s.matGenSeed * 3 + 2), h(s.matGenSeed * 3 + 3)};
-                        gm.color2 = {h(s.matGenSeed * 5 + 1), h(s.matGenSeed * 5 + 2), h(s.matGenSeed * 5 + 3)};
-                        gm.pattern = 1 + (s.matGenSeed % 4);
-                        gm.patternScale = 0.6f + h(s.matGenSeed * 7) * 2.5f;
-                        gm.metallic = h(s.matGenSeed * 11) > 0.65f ? 0.85f : 0.f;
-                        gm.roughness = 0.12f + h(s.matGenSeed * 13) * 0.78f;
-                        sel->color = gm.color; sel->metallic = gm.metallic; sel->roughness = gm.roughness;
-                        sel->material = s.scene.addMaterial(gm);
-                    }
+                    ImGui::PopStyleColor();
+                    if (!s.matStatus.empty()) ImGui::TextDisabled("%s", s.matStatus.c_str());
                 }
             } else if (s.edTab == 2) {
                 Entity* sel = s.scene.get(s.selectedId);
