@@ -1405,9 +1405,13 @@ void Renderer::render(const Scene& scene, const Camera& cam, float time, const s
 
     // ---- Drawing helpers shared by the main pass and the reflection pass
     struct View { glm::mat4 vp; glm::vec3 pos; int w, h; };
+#if defined(FORGE_IOS) || defined(__ANDROID__)
+    const int stepsTable[3] = {8, 12, 18};
+#else
     const int stepsTable[3] = {16, 28, 48};
+#endif
 
-    auto drawSky = [&](const View& v, int steps, bool clouds) {
+    auto drawSky = [&](const View& v, int steps, int cloudsMode) {
         glDisable(GL_DEPTH_TEST);
         glUseProgram(m_skyProg);
         setSkyUniforms(m_skyProg, env, sun);
@@ -1422,7 +1426,7 @@ void Renderer::render(const Scene& scene, const Camera& cam, float time, const s
         glUniform1f(glGetUniformLocation(m_skyProg, "uCloudThick"), env.cloudThickness);
         glUniform1f(glGetUniformLocation(m_skyProg, "uCloudBright"), env.cloudBrightness);
         glUniform1i(glGetUniformLocation(m_skyProg, "uSteps"), steps);
-        glUniform1i(glGetUniformLocation(m_skyProg, "uCloudsOn"), clouds ? 1 : 0);
+        glUniform1i(glGetUniformLocation(m_skyProg, "uCloudsOn"), cloudsMode);
         glBindVertexArray(m_emptyVao);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glEnable(GL_DEPTH_TEST);
@@ -1616,7 +1620,11 @@ glUniform1i(glGetUniformLocation(m_meshProg, "uCaustics"), (env.caustics && prim
         glViewport(0, 0, rw, rh);
         glClear(GL_DEPTH_BUFFER_BIT);
         glEnable(GL_CLIP_DISTANCE0);
-        drawSky(rv, stepsTable[0], env.clouds);
+#if defined(FORGE_IOS) || defined(__ANDROID__)
+        drawSky(rv, stepsTable[0], env.clouds ? 2 : 0); // Fast fake clouds in mobile water reflections
+#else
+        drawSky(rv, stepsTable[0], env.clouds ? (env.cloudMode == 1 ? 2 : 1) : 0);
+#endif
         drawEntities(rv, false, glm::vec4(0.f, 1.f, 0.f, -waterY + 0.02f));
         glDisable(GL_CLIP_DISTANCE0);
     }
@@ -1626,7 +1634,7 @@ glUniform1i(glGetUniformLocation(m_meshProg, "uCaustics"), (env.caustics && prim
     glBindFramebuffer(GL_FRAMEBUFFER, m_msFbo);
     glViewport(0, 0, m_w, m_h);
     glClear(GL_DEPTH_BUFFER_BIT);
-    drawSky(mainView, stepsTable[std::clamp(env.cloudQuality, 0, 2)], env.clouds);
+    drawSky(mainView, stepsTable[std::clamp(env.cloudQuality, 0, 2)], env.clouds ? (env.cloudMode == 1 ? 2 : 1) : 0);
     drawEntities(mainView, false, glm::vec4(0.f, 0.f, 0.f, 1.f));
 
     // Grid (offset slightly so it wins over coplanar ground planes)

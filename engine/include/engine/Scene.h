@@ -156,6 +156,7 @@ struct Environment {
     float cloudThickness = 800.f;
     float cloudBrightness = 1.0f;
     int   cloudQuality = 1;            // 0 low, 1 medium, 2 high
+    int   cloudMode = 0;               // 0 volumetric 3D, 1 fake (fast 2D sky layer)
 
     int   reflections = 1;             // water reflections: 0 sky only, 1 half resolution, 2 full resolution
     bool  waterInteraction = true;     // splashes, wakes and ripples

@@ -58,7 +58,8 @@ struct AppState {
     int activeTab = 0;       // 0 Home, 1 Avatar, 2 Settings
     int graphicsQuality = 4; // 0 Low, 1 Medium, 2 High, 3 Best, 4 PC Ultra
     int graphicsEngine = 0;  // 0 OpenGL ES 3.0 (Exact PC), 1 Performance, 2 Compatibility
-    float renderScale = 1.0f;
+    int cloudSetting = 0;    // 0 Fake Clouds (Super Fast), 1 Volumetric Clouds (Optimized 3D), 2 Off
+    float renderScale = 0.85f;
     float lookSens = 0.22f;
     float fov = 60.f;
     bool runToggle = false;
@@ -131,6 +132,15 @@ void applyGraphics(AppState& s) {
             env.clouds = true; env.cloudQuality = 2; env.reflections = 2;
             env.caustics = true; env.bloom = true; env.waterInteraction = true;
             break;
+    }
+    if (s.cloudSetting == 0) {
+        env.clouds = true;
+        env.cloudMode = 1; // Fake fast 2D sky-dome clouds
+    } else if (s.cloudSetting == 1) {
+        env.clouds = true;
+        env.cloudMode = 0; // Optimized volumetric 3D clouds
+    } else {
+        env.clouds = false;
     }
 }
 
@@ -254,6 +264,11 @@ void drawSettingsUI(AppState& s) {
         if (s.graphicsEngine == 2) s.renderScale = 0.65f;
         else if (s.graphicsEngine == 1) s.renderScale = 0.80f;
         else s.renderScale = 1.0f;
+        applyGraphics(s);
+    }
+    static const char* kCloudModes[3] = {"Fake Clouds (Super Fast)", "Volumetric 3D (Optimized)", "Off"};
+    ImGui::SetNextItemWidth(-1.f);
+    if (ImGui::Combo("Clouds", &s.cloudSetting, kCloudModes, 3)) {
         applyGraphics(s);
     }
     int rp = (int)std::round(s.renderScale * 100.f);
@@ -664,6 +679,10 @@ void drawFrame(AppState& s, float dt) {
                 ImGui::SliderFloat("Sun Tilt", &env.sunTilt, -1.f, 1.f);
                 ImGui::Separator();
                 ImGui::Checkbox("Clouds", &env.clouds);
+                static const char* kCloudStyle[2] = {"Volumetric 3D (Optimized)", "Fake Clouds (Super Fast)"};
+                if (ImGui::Combo("Cloud Type", &env.cloudMode, kCloudStyle, 2)) {
+                    s.cloudSetting = env.clouds ? (env.cloudMode == 1 ? 0 : 1) : 2;
+                }
                 ImGui::SliderFloat("Coverage", &env.cloudCoverage, 0.f, 1.f);
                 ImGui::SliderFloat("Wind", &env.cloudWind, 0.f, 5.f);
                 ImGui::Checkbox("Shadows", &env.shadows);

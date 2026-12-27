@@ -164,7 +164,29 @@ void main() {
     vec3 rd = normalize(far4.xyz / far4.w - uCamPos);
     vec3 col = skyColor(rd);
 
-    if (uCloudsOn == 1 && rd.y > 0.02 && uCamPos.y < CLOUD_TOP) {
+    if (uCloudsOn == 2 && rd.y > 0.015) {
+        // Fast fake clouds: single curved sky-dome projection + sun-offset rim lighting (~100x faster than raymarch)
+        float denom = max(rd.y + 0.10, 0.10);
+        vec3 p = uCamPos + rd * (CLOUD_BASE / denom);
+        vec3 wind = vec3(uTime * 7.0, 0.0, uTime * 3.0) * uWind;
+        vec3 q = (p + wind) * 0.00038;
+        float base = fbm(vec3(q.x, 0.35, q.z), 3);
+        float thresh = mix(0.76, 0.28, uCoverage);
+        float dens = clamp((base - thresh) * 5.2, 0.0, 1.0);
+        if (dens > 0.002) {
+            vec3 sp = q + vec3(uSunDir.x, 0.0, uSunDir.z) * 0.045;
+            float sunOcc = clamp((fbm(vec3(sp.x, 0.35, sp.z), 2) - thresh) * 4.5, 0.0, 1.0);
+            float lit = clamp(1.0 - sunOcc * 0.65, 0.22, 1.0);
+            vec3 sunE = sunRadiance();
+            vec3 skyUp = skyBase(vec3(0.0, 1.0, 0.0));
+            vec3 amb = vec3(dot(skyUp, vec3(0.333))) * 1.45 + skyUp * 0.35;
+            float cosT = dot(rd, uSunDir);
+            float silver = pow(max(cosT, 0.0), 8.0) * 0.45 * (1.0 - dens * 0.65);
+            vec3 cloudCol = (amb * mix(0.55, 1.0, lit) + sunE * (0.28 * lit + silver)) * uCloudBright;
+            float haze = smoothstep(0.015, 0.18, rd.y);
+            col = mix(col, cloudCol, clamp(dens * (0.72 + 0.28 * uDensity), 0.0, 0.96) * haze);
+        }
+    } else if (uCloudsOn == 1 && rd.y > 0.02 && uCamPos.y < CLOUD_TOP) {
         float tMin = max((CLOUD_BASE - uCamPos.y) / rd.y, 0.0);
         float tMax = (CLOUD_TOP - uCamPos.y) / rd.y;
         tMax = min(tMax, tMin + 7000.0);
@@ -178,20 +200,23 @@ void main() {
         vec3 sunE = sunRadiance();
         vec3 skyUp = skyBase(vec3(0.0, 1.0, 0.0));
         vec3 ambTop = vec3(dot(skyUp, vec3(0.333))) * 1.5 + skyUp * 0.35;   // desaturated: clouds scatter white
+        bool fastVol = (uSteps <= 20);
+        int lightTaps = fastVol ? 2 : 5;
 
         float T = 1.0;
         vec3 L = vec3(0.0);
         for (int i = 0; i < uSteps; i++) {
-            if (T < 0.02) break;
+            if (T < 0.03) break;
             vec3 p = uCamPos + rd * t;
-            float d = cloudDensity(p, true);
+            float d = cloudDensity(p, !fastVol || (i & 1) == 0);
             if (d > 0.001) {
-                float od = 0.0, ls = 45.0;
+                float od = 0.0, ls = fastVol ? 75.0 : 45.0;
                 vec3 lp = p;
                 for (int j = 0; j < 5; j++) {
+                    if (j >= lightTaps) break;
                     lp += uSunDir * ls;
                     od += cloudDensity(lp, false) * sigma * ls;
-                    ls *= 1.6;
+                    ls *= fastVol ? 2.0 : 1.6;
                 }
                 float tr = exp(-od);
                 float powder = mix(1.0, 1.0 - exp(-od * 2.0), 0.4);
