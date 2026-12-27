@@ -101,9 +101,6 @@ struct AppState {
     SDL_FingerID jumpId = 0;
     bool jumpHeld = false;
     bool diveHeld = false;
-    std::vector<std::pair<SDL_FingerID, glm::vec2>> activeFingers;
-    bool pinching = false;
-    float pinchLastDist = 0.f;
 };
 
 void applyGraphics(AppState& s) {
@@ -309,13 +306,6 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
     const glm::vec2 jumpC((float)s.logW - pad - jumpR, (float)s.logH - pad - jumpR);
 
     if (ev.type == SDL_EVENT_FINGER_DOWN) {
-        s.activeFingers.push_back({fid, {fx, fy}});
-        if (s.activeFingers.size() == 2) {
-            s.pinching = true;
-            s.pinchLastDist = glm::length(s.activeFingers[0].second - s.activeFingers[1].second);
-            s.lookActive = false;
-            return;
-        }
 #ifdef FORGE_EDITOR_MOBILE
         if (!s.isEditorPlaying) {
             const float br = (float)s.logH * 0.068f;
@@ -353,23 +343,6 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
             s.lookLast = {fx, fy};
         }
     } else if (ev.type == SDL_EVENT_FINGER_MOTION) {
-        for (auto& p : s.activeFingers) {
-            if (p.first == fid) { p.second = {fx, fy}; break; }
-        }
-        if (s.pinching && s.activeFingers.size() >= 2) {
-            const float dist = glm::length(s.activeFingers[0].second - s.activeFingers[1].second);
-            const float delta = dist - s.pinchLastDist;
-            s.pinchLastDist = dist;
-#ifdef FORGE_EDITOR_MOBILE
-            if (!s.isEditorPlaying) {
-                s.editorCamPos += s.camera.forward() * (delta * 0.08f);
-            } else
-#endif
-            {
-                s.orbitDist = std::clamp(s.orbitDist - delta * 0.055f, 4.f, 36.f);
-            }
-            return;
-        }
         if (s.stickActive && fid == s.stickId) {
             glm::vec2 d(fx - s.stickOrigin.x, s.stickOrigin.y - fy);
             const float len = glm::length(d);
@@ -390,11 +363,6 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
             }
         }
     } else if (ev.type == SDL_EVENT_FINGER_UP) {
-        s.activeFingers.erase(
-            std::remove_if(s.activeFingers.begin(), s.activeFingers.end(),
-                           [&](const auto& p) { return p.first == fid; }),
-            s.activeFingers.end());
-        if (s.activeFingers.size() < 2) s.pinching = false;
         if (s.stickActive && fid == s.stickId) {
             s.stickActive = false;
             s.stickVec = {0.f, 0.f};
