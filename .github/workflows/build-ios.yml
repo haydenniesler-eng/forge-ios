@@ -24,22 +24,17 @@ jobs:
       - name: Download dependencies (fast tarballs)
         run: |
           mkdir -p deps
-          echo "Downloading SDL3..."
           curl -fSL -o deps/sdl3.tar.gz https://github.com/libsdl-org/SDL/archive/refs/tags/release-3.2.10.tar.gz
           mkdir -p deps/sdl3 && tar -xzf deps/sdl3.tar.gz -C deps/sdl3 --strip-components=1
 
-          echo "Downloading imgui..."
           curl -fSL -o deps/imgui.tar.gz https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9-docking.tar.gz
           mkdir -p deps/imgui && tar -xzf deps/imgui.tar.gz -C deps/imgui --strip-components=1
 
-          echo "Downloading glm..."
           curl -fSL -o deps/glm.tar.gz https://github.com/g-truc/glm/archive/refs/tags/1.0.1.tar.gz
           mkdir -p deps/glm && tar -xzf deps/glm.tar.gz -C deps/glm --strip-components=1
 
-          echo "Downloading stb..."
           curl -fSL -o deps/stb.tar.gz https://github.com/nothings/stb/archive/refs/heads/master.tar.gz
           mkdir -p deps/stb && tar -xzf deps/stb.tar.gz -C deps/stb --strip-components=1
-          ls -lh deps/
 
       - name: Configure iOS Xcode project
         run: |
@@ -47,6 +42,10 @@ jobs:
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_C_FLAGS="-DGLES_SILENCE_DEPRECATION -Wno-deprecated-declarations" \
+            -DCMAKE_CXX_FLAGS="-DGLES_SILENCE_DEPRECATION -Wno-deprecated-declarations" \
             -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL=OFF -DSDL_OPENGLES=ON \
             -DFETCHCONTENT_SOURCE_DIR_SDL3="$PWD/deps/sdl3" \
             -DFETCHCONTENT_SOURCE_DIR_IMGUI="$PWD/deps/imgui" \
@@ -55,11 +54,18 @@ jobs:
 
       - name: Build ForgePlayer and ForgeEditor (unsigned device arm64)
         run: |
-          cmake --build build_ios --config Release --target ForgePlayer ForgeEditor -- \
+          set -o pipefail
+          cmake --build build_ios --config Release --target ForgePlayer ForgeEditor -j 4 -- \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            ONLY_ACTIVE_ARCH=NO
+            ONLY_ACTIVE_ARCH=NO 2>&1 | tee build.log || {
+              echo "=== LAST 80 LINES ==="
+              tail -n 80 build.log
+              ERR_SUMMARY=$(grep -iE "error:|fatal:|undefined symbol|BUILD FAILED|Cannot find" build.log | head -n 15 | tr '\n' ' ')
+              echo "::error::Build failed: $ERR_SUMMARY"
+              exit 1
+            }
 
       - name: Package unsigned IPAs for Sideloadly
         run: |
@@ -67,7 +73,7 @@ jobs:
           for APP in ForgePlayer ForgeEditor; do
             APP_PATH=$(find build_ios -maxdepth 4 -type d -name "${APP}.app" | head -n 1)
             if [ -z "$APP_PATH" ]; then
-              echo "ERROR: ${APP}.app not found in build_ios"
+              echo "::error::${APP}.app not found in build_ios"
               find build_ios -maxdepth 4 -name "*.app"
               exit 1
             fi
