@@ -132,7 +132,9 @@ void applyGraphics(AppState& s) {
 }
 
 void buildWorld(AppState& s, bool obby) {
-    s.scene.clear();
+    s.scene = Scene{};
+    s.scene.environment.timeOfDay = 13.5f;
+    s.scene.environment.animateTime = false;
     auto make = [&](const char* name, Shape sh, glm::vec3 pos, glm::vec3 scl,
                     glm::vec3 col, float met, float rough, bool anch = true) {
         EntityId id = s.scene.create(name, sh, s.scene.root());
