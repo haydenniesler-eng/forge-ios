@@ -1,0 +1,56 @@
+name: Build Forge iOS IPAs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'ios/**'
+      - 'engine/**'
+      - '.github/workflows/build-ios.yml'
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure iOS Xcode project
+        run: |
+          cmake -S ios -B build_ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+
+      - name: Build ForgePlayer and ForgeEditor (unsigned device arm64)
+        run: |
+          cmake --build build_ios --config Release --target ForgePlayer ForgeEditor -- \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Package unsigned IPAs for Sideloadly
+        run: |
+          mkdir -p ipa_out
+          for APP in ForgePlayer ForgeEditor; do
+            APP_PATH=$(find build_ios -maxdepth 4 -type d -name "${APP}.app" | head -n 1)
+            if [ -z "$APP_PATH" ]; then
+              echo "ERROR: ${APP}.app not found in build_ios"
+              find build_ios -maxdepth 4 -name "*.app"
+              exit 1
+            fi
+            rm -rf Payload
+            mkdir -p Payload
+            cp -R "$APP_PATH" "Payload/${APP}.app"
+            zip -qry "ipa_out/${APP}.ipa" Payload
+            rm -rf Payload
+          done
+          ls -lh ipa_out/
+
+      - name: Upload ForgePlayer.ipa & ForgeEditor.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: forge-ios-ipas
+          path: ipa_out/*.ipa

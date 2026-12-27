@@ -1,0 +1,2 @@
+// Windows resource script: the application icon (resource ID 1 is also what SDL uses for its windows).
+1 ICON "@CMAKE_SOURCE_DIR@/editor/forge.ico"
