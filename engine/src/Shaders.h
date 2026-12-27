@@ -137,6 +137,17 @@ uniform float uCloudBright;
 #define CLOUD_BASE uCloudBase
 #define CLOUD_TOP  (uCloudBase + uCloudThick)
 
+float cloudDensityFast(vec3 p) {
+    float h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
+    float profile = smoothstep(0.0, 0.14, h) * (1.0 - smoothstep(0.55, 1.0, h));
+    if (profile <= 0.0) return 0.0;
+    vec3 wind = vec3(uTime * 7.0, 0.0, uTime * 3.0) * uWind;
+    vec3 q = (p + wind) * 0.00045;
+    float base = fbm(q * vec3(1.0, 1.7, 1.0), 2);
+    float threshold = mix(0.78, 0.30, uCoverage);
+    return clamp((base - threshold) * 6.5, 0.0, 1.0) * profile;
+}
+
 float cloudDensity(vec3 p, bool detail) {
     float h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
     float profile = smoothstep(0.0, 0.12, h) * (1.0 - smoothstep(0.55, 1.0, h));
@@ -200,23 +211,23 @@ void main() {
         vec3 sunE = sunRadiance();
         vec3 skyUp = skyBase(vec3(0.0, 1.0, 0.0));
         vec3 ambTop = vec3(dot(skyUp, vec3(0.333))) * 1.5 + skyUp * 0.35;   // desaturated: clouds scatter white
-        bool fastVol = (uSteps <= 20);
-        int lightTaps = fastVol ? 2 : 5;
+        bool fastVol = (uSteps <= 16);
+        int lightTaps = fastVol ? 1 : (uSteps <= 24 ? 2 : 5);
 
         float T = 1.0;
         vec3 L = vec3(0.0);
         for (int i = 0; i < uSteps; i++) {
-            if (T < 0.03) break;
+            if (T < 0.04) break;
             vec3 p = uCamPos + rd * t;
-            float d = cloudDensity(p, !fastVol || (i & 1) == 0);
-            if (d > 0.001) {
-                float od = 0.0, ls = fastVol ? 75.0 : 45.0;
+            float d = fastVol ? cloudDensityFast(p) : cloudDensity(p, true);
+            if (d > 0.002) {
+                float od = 0.0, ls = fastVol ? 110.0 : 45.0;
                 vec3 lp = p;
                 for (int j = 0; j < 5; j++) {
                     if (j >= lightTaps) break;
                     lp += uSunDir * ls;
-                    od += cloudDensity(lp, false) * sigma * ls;
-                    ls *= fastVol ? 2.0 : 1.6;
+                    od += (fastVol ? cloudDensityFast(lp) : cloudDensity(lp, false)) * sigma * ls;
+                    ls *= fastVol ? 2.2 : 1.6;
                 }
                 float tr = exp(-od);
                 float powder = mix(1.0, 1.0 - exp(-od * 2.0), 0.4);
@@ -246,10 +257,12 @@ out vec3 vNormal;
 out vec3 vLocal;     // object-space position scaled to world units (patterns/textures stick to the object)
 out vec3 vLocalN;
 out mat3 vNM;        // object -> world normal matrix (used to apply normal maps)
+out float vClipDist; // cross-platform clip plane distance (works on both GL 3.3 and ES 3.0!)
 uniform vec4 uClipPlane;   // used by the water reflection pass (keeps everything above the water)
 void main() {
     vec4 wp = uModel * vec4(aPos, 1.0);
-    gl_ClipDistance[0] = dot(vec4(wp.xyz, 1.0), uClipPlane);
+    vClipDist = dot(vec4(wp.xyz, 1.0), uClipPlane);
+    gl_ClipDistance[0] = vClipDist;
     vWorldPos = wp.xyz;
     vLocal = aPos * vec3(length(uModel[0].xyz), length(uModel[1].xyz), length(uModel[2].xyz));
     vLocalN = aNormal;
@@ -265,6 +278,7 @@ in vec3 vNormal;
 in vec3 vLocal;
 in vec3 vLocalN;
 in mat3 vNM;
+in float vClipDist;
 uniform vec3  uCamPos;
 uniform vec4  uColor;
 uniform vec3  uColor2;
@@ -740,6 +754,7 @@ float fogAmount(vec3 camPos, vec3 wp) {
 }
 
 void main() {
+    if (vClipDist < 0.0) discard;
     vec3 N = normalize(vNormal);
     if (uHasNormal == 1) N = normalize(vNM * mapNormal(normalize(vLocalN)));
     vec3 V = normalize(uCamPos - vWorldPos);

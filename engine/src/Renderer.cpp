@@ -37,12 +37,6 @@ static unsigned compile(unsigned type, const std::string& src, std::string& err,
         if (semi != std::string::npos) patched.erase(cpos, semi - cpos + 1);
         else break;
     }
-    // On Android ES 3.0, keep rich tropical blue-teal water while staying slightly see-through
-    const size_t fpos = patched.find("frag = vec4(col, alpha);");
-    if (fpos != std::string::npos) {
-        patched.replace(fpos, 24,
-            "frag = vec4(mix(vec3(0.03, 0.34, 0.54), col, 0.78), clamp(max(alpha, 0.68), 0.0, 0.90));");
-    }
     const char* c = patched.c_str();
 #else
     const char* c = src.c_str();
@@ -605,7 +599,7 @@ bool Renderer::buildTargets(int samples) {
     m_copyColor = makeColorTexture(m_w, m_h, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT);
     glGenTextures(1, &m_copyDepth);
     glBindTexture(GL_TEXTURE_2D, m_copyDepth);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, m_w, m_h, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, m_w, m_h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -647,7 +641,7 @@ void Renderer::resize(int w, int h) {
         glGenTextures(1, &m_shadowTex);
         glBindTexture(GL_TEXTURE_2D, m_shadowTex);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, m_shadowSize, m_shadowSize, 0,
-                     GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+                     GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
@@ -1247,7 +1241,7 @@ void Renderer::ensureShadowSize(int size) {
     if (size == m_shadowSize || !m_shadowTex) return;
     m_shadowSize = size;
     glBindTexture(GL_TEXTURE_2D, m_shadowTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
 }
 
 void Renderer::renderShadowMap(const Scene& scene, const Camera& cam, const glm::vec3& sun, float extent, glm::mat4& lightVP) {
@@ -1406,7 +1400,7 @@ void Renderer::render(const Scene& scene, const Camera& cam, float time, const s
     // ---- Drawing helpers shared by the main pass and the reflection pass
     struct View { glm::mat4 vp; glm::vec3 pos; int w, h; };
 #if defined(FORGE_IOS) || defined(__ANDROID__)
-    const int stepsTable[3] = {8, 12, 18};
+    const int stepsTable[3] = {6, 10, 14};
 #else
     const int stepsTable[3] = {16, 28, 48};
 #endif

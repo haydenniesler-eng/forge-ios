@@ -70,7 +70,10 @@ struct AppState {
 #ifdef FORGE_EDITOR_MOBILE
     bool isEditorPlaying = false;
     bool showInspector = true;
-    int edTab = 0;
+    int edTab = 0;  // 0 Scene, 1 Mat, 2 Script, 3 Sky
+    int edTool = 0; // 0 Move, 1 Rotate, 2 Scale
+    float edStep = 1.0f;
+    int matGenSeed = 1;
     EntityId selectedId = kNoEntity;
     glm::vec3 editorCamPos{0.f, 11.f, 22.f};
     float editorCamYaw = 0.f;
@@ -575,13 +578,47 @@ void drawFrame(AppState& s, float dt) {
             ImGui::SetNextWindowSize(ImVec2(pw, disp.y - 20.f), ImGuiCond_Always);
             ImGui::Begin("##MobEdPanel", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
             ImGui::TextColored(ImVec4(0.00f, 0.85f, 0.52f, 1.f), "FORGE EDITOR");
-            ImGui::SameLine(pw - 135.f * uis);
-            if (ImGui::Button("Scene")) s.edTab = 0;
+            if (ImGui::Button("Scene"))  s.edTab = 0;
             ImGui::SameLine();
-            if (ImGui::Button("Sky")) s.edTab = 1;
+            if (ImGui::Button("Mat"))    s.edTab = 1;
+            ImGui::SameLine();
+            if (ImGui::Button("Script")) s.edTab = 2;
+            ImGui::SameLine();
+            if (ImGui::Button("Sky"))    s.edTab = 3;
             ImGui::Separator();
 
             if (s.edTab == 0) {
+                // Touch-friendly Move / Rotate / Scale tool switcher + nudge buttons
+                ImGui::PushStyleColor(ImGuiCol_Button, s.edTool == 0 ? ImVec4(0.00f, 0.68f, 0.42f, 1.f) : ImVec4(0.16f, 0.18f, 0.23f, 1.f));
+                if (ImGui::Button("Move")) s.edTool = 0;
+                ImGui::PopStyleColor(); ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, s.edTool == 1 ? ImVec4(0.00f, 0.68f, 0.42f, 1.f) : ImVec4(0.16f, 0.18f, 0.23f, 1.f));
+                if (ImGui::Button("Rotate")) s.edTool = 1;
+                ImGui::PopStyleColor(); ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Button, s.edTool == 2 ? ImVec4(0.00f, 0.68f, 0.42f, 1.f) : ImVec4(0.16f, 0.18f, 0.23f, 1.f));
+                if (ImGui::Button("Scale")) s.edTool = 2;
+                ImGui::PopStyleColor();
+                if (Entity* selT = s.scene.get(s.selectedId)) {
+                    const float d = (s.edTool == 1) ? (s.edStep * 15.f) : s.edStep;
+                    glm::vec3& vec = (s.edTool == 0) ? selT->position : (s.edTool == 1 ? selT->rotation : selT->scale);
+                    auto axisRow = [&](const char* ax, float& comp) {
+                        ImGui::Text("%s:", ax); ImGui::SameLine();
+                        if (ImGui::Button((std::string("-##") + ax).c_str())) comp = (s.edTool == 2) ? std::max(0.1f, comp - d) : comp - d;
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(70.f * uis);
+                        ImGui::DragFloat((std::string("##v") + ax).c_str(), &comp, s.edTool == 1 ? 1.f : 0.1f);
+                        ImGui::SameLine();
+                        if (ImGui::Button((std::string("+##") + ax).c_str())) comp += d;
+                    };
+                    axisRow("X", vec.x);
+                    axisRow("Y", vec.y);
+                    axisRow("Z", vec.z);
+                    ImGui::TextDisabled("Step:"); ImGui::SameLine();
+                    if (ImGui::SmallButton("0.25")) s.edStep = 0.25f; ImGui::SameLine();
+                    if (ImGui::SmallButton("1"))    s.edStep = 1.0f;  ImGui::SameLine();
+                    if (ImGui::SmallButton("5"))    s.edStep = 5.0f;
+                }
+                ImGui::Separator();
                 auto spawnShape = [&](const char* label, const char* nm, Shape sh, glm::vec3 pos, glm::vec3 scl, bool anch) {
                     if (ImGui::Button(label)) {
                         EntityId id = s.scene.create(nm, sh, s.scene.root());
@@ -663,6 +700,98 @@ void drawFrame(AppState& s, float dt) {
                         ImGui::Checkbox("Spill Out", &sel->waterSpill);
                         ImGui::SameLine();
                         if (ImGui::Button("Refill")) s.renderer.resetSwe();
+                    }
+                }
+            } else if (s.edTab == 1) {
+                Entity* sel = s.scene.get(s.selectedId);
+                if (!sel) {
+                    ImGui::TextDisabled("Select an object in Scene first.");
+                } else {
+                    ImGui::Text("Material: %s", sel->name.c_str());
+                    ImGui::Separator();
+                    ImGui::TextDisabled("PRESETS");
+                    auto preset = [&](const char* lbl, glm::vec3 col, float met, float rgh, float tr, float em, int pat, glm::vec3 c2) {
+                        if (ImGui::Button(lbl)) {
+                            sel->color = col; sel->metallic = met; sel->roughness = rgh;
+                            sel->transparency = tr; sel->emissive = em;
+                            if (pat == 0) { sel->material = 0; }
+                            else {
+                                Material m; m.name = lbl; m.color = col; m.color2 = c2;
+                                m.metallic = met; m.roughness = rgh; m.transparency = tr;
+                                m.emissive = em; m.pattern = pat;
+                                sel->material = s.scene.addMaterial(m);
+                            }
+                        }
+                    };
+                    preset("Gold",    {1.0f, 0.78f, 0.28f}, 1.f, 0.14f, 0.f, 0.f, 0, {0.f}); ImGui::SameLine();
+                    preset("Chrome",  {0.95f, 0.95f, 0.98f}, 1.f, 0.05f, 0.f, 0.f, 0, {0.f}); ImGui::SameLine();
+                    preset("Plastic", {0.90f, 0.22f, 0.22f}, 0.f, 0.25f, 0.f, 0.f, 0, {0.f});
+                    preset("Brick",   {0.72f, 0.24f, 0.20f}, 0.f, 0.85f, 0.f, 0.f, 3, {0.78f, 0.76f, 0.72f}); ImGui::SameLine();
+                    preset("Wood",    {0.52f, 0.34f, 0.18f}, 0.f, 0.78f, 0.f, 0.f, 2, {0.36f, 0.22f, 0.10f}); ImGui::SameLine();
+                    preset("Stone",   {0.56f, 0.56f, 0.58f}, 0.f, 0.88f, 0.f, 0.f, 4, {0.35f, 0.35f, 0.38f});
+                    preset("Glass",   {0.75f, 0.90f, 0.98f}, 0.f, 0.05f, 0.65f, 0.f, 0, {0.f}); ImGui::SameLine();
+                    preset("Neon",    {0.10f, 0.95f, 0.68f}, 0.f, 0.20f, 0.f, 3.0f, 0, {0.f});
+                    ImGui::Separator();
+
+                    ImGui::TextDisabled("PROCEDURAL GENERATOR");
+                    static const char* kPat[6] = {"None", "Checker", "Stripes", "Bricks", "Noise", "Face"};
+                    Material* mat = s.scene.findMaterial(sel->material);
+                    int pat = mat ? mat->pattern : 0;
+                    if (ImGui::Combo("Pattern", &pat, kPat, 6)) {
+                        if (pat == 0) sel->material = 0;
+                        else {
+                            Material nm = mat ? *mat : Material{};
+                            nm.name = kPat[pat]; nm.color = sel->color; nm.pattern = pat;
+                            nm.roughness = sel->roughness; nm.metallic = sel->metallic;
+                            sel->material = s.scene.addMaterial(nm);
+                            mat = s.scene.findMaterial(sel->material);
+                        }
+                    }
+                    if (mat) {
+                        ImGui::ColorEdit3("Color 2", &mat->color2.x);
+                        ImGui::SliderFloat("Tile Scale", &mat->patternScale, 0.2f, 8.f);
+                    }
+                    if (ImGui::Button("Generate Random Material", ImVec2(-1.f, 32.f * uis))) {
+                        ++s.matGenSeed;
+                        auto h = [](int n) { float x = std::sin((float)n * 127.1f) * 43758.5453f; return x - std::floor(x); };
+                        Material gm;
+                        gm.name = "Generated_" + std::to_string(s.matGenSeed);
+                        gm.color = {h(s.matGenSeed * 3 + 1), h(s.matGenSeed * 3 + 2), h(s.matGenSeed * 3 + 3)};
+                        gm.color2 = {h(s.matGenSeed * 5 + 1), h(s.matGenSeed * 5 + 2), h(s.matGenSeed * 5 + 3)};
+                        gm.pattern = 1 + (s.matGenSeed % 4);
+                        gm.patternScale = 0.6f + h(s.matGenSeed * 7) * 2.5f;
+                        gm.metallic = h(s.matGenSeed * 11) > 0.65f ? 0.85f : 0.f;
+                        gm.roughness = 0.12f + h(s.matGenSeed * 13) * 0.78f;
+                        sel->color = gm.color; sel->metallic = gm.metallic; sel->roughness = gm.roughness;
+                        sel->material = s.scene.addMaterial(gm);
+                    }
+                }
+            } else if (s.edTab == 2) {
+                Entity* sel = s.scene.get(s.selectedId);
+                if (!sel) {
+                    ImGui::TextDisabled("Select an object in Scene first.");
+                } else {
+                    ScriptAsset* sa = sel->script ? s.scene.findScript(sel->script) : nullptr;
+                    if (!sa) {
+                        ImGui::TextDisabled("No script attached to %s.", sel->name.c_str());
+                        if (ImGui::Button("+ Attach New Script", ImVec2(-1.f, 34.f * uis))) {
+                            ScriptAsset ns;
+                            ns.name = sel->name + "Script";
+                            ns.source = "-- Forge Lua Script\nfunction update(dt)\n  -- rotate(0, 45 * dt, 0)\nend\n";
+                            sel->script = s.scene.addScript(ns);
+                        }
+                    } else {
+                        ImGui::TextColored(ImVec4(0.00f, 0.85f, 0.52f, 1.f), "%s", sa->name.c_str());
+                        if (ImGui::SmallButton("Spin")) sa->source = "function update(dt)\n  rotate(0, 60 * dt, 0)\nend\n";
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Bounce")) sa->source = "local t = 0\nfunction update(dt)\n  t = t + dt\n  move(0, math.sin(t * 4) * dt * 2, 0)\nend\n";
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Detach")) sel->script = 0;
+                        char sbuf[1024];
+                        std::snprintf(sbuf, sizeof(sbuf), "%s", sa->source.c_str());
+                        if (ImGui::InputTextMultiline("##ScriptSrc", sbuf, sizeof(sbuf), ImVec2(-1.f, disp.y * 0.45f))) {
+                            sa->source = sbuf;
+                        }
                     }
                 }
             } else {
