@@ -405,10 +405,11 @@ void drawFrame(AppState& s, float dt) {
     }
 #endif
 
-    // On iOS UIKit/EAGL, the window renders to a non-zero FBO created by SDL3 (NOT FBO 0).
-    if (s.screenFbo == 0) {
-        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s.screenFbo);
-    }
+    // On iOS UIKit/EAGL, SDL3 exposes the real window FBO & RBO via SDL_GetWindowProperties (FBO 0 does not exist!).
+    const SDL_PropertiesID props = SDL_GetWindowProperties(s.window);
+    const GLuint uikitFbo = (GLuint)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_UIKIT_OPENGL_FRAMEBUFFER_NUMBER, 0);
+    const GLuint uikitRbo = (GLuint)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_UIKIT_OPENGL_RENDERBUFFER_NUMBER, 0);
+    if (uikitFbo != 0) s.screenFbo = (GLint)uikitFbo;
 
     const int rw = std::max((int)(s.width * s.renderScale), 1);
     const int rh = std::max((int)(s.height * s.renderScale), 1);
@@ -417,8 +418,9 @@ void drawFrame(AppState& s, float dt) {
     s.impulses.clear();
 
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)s.screenFbo);
+    if (uikitRbo != 0) glBindRenderbuffer(GL_RENDERBUFFER, uikitRbo);
     glViewport(0, 0, s.width, s.height);
-    glClearColor(0.05f, 0.06f, 0.08f, 1.f);
+    glClearColor(0.08f, 0.14f, 0.24f, 1.f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     ImGui_ImplOpenGL3_NewFrame();
@@ -701,6 +703,8 @@ void drawFrame(AppState& s, float dt) {
 
     ImGui::Render();
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)s.screenFbo);
+    if (uikitRbo != 0) glBindRenderbuffer(GL_RENDERBUFFER, uikitRbo);
+    glViewport(0, 0, s.width, s.height);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     SDL_GL_SwapWindow(s.window);
 }
@@ -742,7 +746,10 @@ int main(int, char**) {
     }
     SDL_GL_MakeCurrent(s.window, s.glCtx);
     SDL_GL_SetSwapInterval(1);
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s.screenFbo);
+    {
+        const SDL_PropertiesID props = SDL_GetWindowProperties(s.window);
+        s.screenFbo = (GLint)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_UIKIT_OPENGL_FRAMEBUFFER_NUMBER, 0);
+    }
     SDL_GetWindowSize(s.window, &s.logW, &s.logH);
     SDL_GetWindowSizeInPixels(s.window, &s.width, &s.height);
 
