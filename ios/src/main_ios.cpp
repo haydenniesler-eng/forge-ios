@@ -723,14 +723,14 @@ void drawFrame(AppState& s, float dt) {
                             }
                         }
                     };
-                    preset("Gold",    {1.0f, 0.78f, 0.28f}, 1.f, 0.14f, 0.f, 0.f, 0, {0.f}); ImGui::SameLine();
-                    preset("Chrome",  {0.95f, 0.95f, 0.98f}, 1.f, 0.05f, 0.f, 0.f, 0, {0.f}); ImGui::SameLine();
-                    preset("Plastic", {0.90f, 0.22f, 0.22f}, 0.f, 0.25f, 0.f, 0.f, 0, {0.f});
+                    preset("Gold",    {1.0f, 0.78f, 0.28f}, 1.f, 0.14f, 0.f, 0.f, 0, glm::vec3(0.f)); ImGui::SameLine();
+                    preset("Chrome",  {0.95f, 0.95f, 0.98f}, 1.f, 0.05f, 0.f, 0.f, 0, glm::vec3(0.f)); ImGui::SameLine();
+                    preset("Plastic", {0.90f, 0.22f, 0.22f}, 0.f, 0.25f, 0.f, 0.f, 0, glm::vec3(0.f));
                     preset("Brick",   {0.72f, 0.24f, 0.20f}, 0.f, 0.85f, 0.f, 0.f, 3, {0.78f, 0.76f, 0.72f}); ImGui::SameLine();
                     preset("Wood",    {0.52f, 0.34f, 0.18f}, 0.f, 0.78f, 0.f, 0.f, 2, {0.36f, 0.22f, 0.10f}); ImGui::SameLine();
                     preset("Stone",   {0.56f, 0.56f, 0.58f}, 0.f, 0.88f, 0.f, 0.f, 4, {0.35f, 0.35f, 0.38f});
-                    preset("Glass",   {0.75f, 0.90f, 0.98f}, 0.f, 0.05f, 0.65f, 0.f, 0, {0.f}); ImGui::SameLine();
-                    preset("Neon",    {0.10f, 0.95f, 0.68f}, 0.f, 0.20f, 0.f, 3.0f, 0, {0.f});
+                    preset("Glass",   {0.75f, 0.90f, 0.98f}, 0.f, 0.05f, 0.65f, 0.f, 0, glm::vec3(0.f)); ImGui::SameLine();
+                    preset("Neon",    {0.10f, 0.95f, 0.68f}, 0.f, 0.20f, 0.f, 3.0f, 0, glm::vec3(0.f));
                     ImGui::Separator();
 
                     ImGui::TextDisabled("PROCEDURAL GENERATOR");
