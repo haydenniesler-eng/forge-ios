@@ -9,19 +9,49 @@ on:
       - 'engine/**'
       - '.github/workflows/build-ios.yml'
 
+concurrency:
+  group: forge-ios-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ios:
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download dependencies (fast tarballs)
+        run: |
+          mkdir -p deps
+          echo "Downloading SDL3..."
+          curl -fSL -o deps/sdl3.tar.gz https://github.com/libsdl-org/SDL/archive/refs/tags/release-3.2.10.tar.gz
+          mkdir -p deps/sdl3 && tar -xzf deps/sdl3.tar.gz -C deps/sdl3 --strip-components=1
+
+          echo "Downloading imgui..."
+          curl -fSL -o deps/imgui.tar.gz https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9-docking.tar.gz
+          mkdir -p deps/imgui && tar -xzf deps/imgui.tar.gz -C deps/imgui --strip-components=1
+
+          echo "Downloading glm..."
+          curl -fSL -o deps/glm.tar.gz https://github.com/g-truc/glm/archive/refs/tags/1.0.1.tar.gz
+          mkdir -p deps/glm && tar -xzf deps/glm.tar.gz -C deps/glm --strip-components=1
+
+          echo "Downloading stb..."
+          curl -fSL -o deps/stb.tar.gz https://github.com/nothings/stb/archive/refs/heads/master.tar.gz
+          mkdir -p deps/stb && tar -xzf deps/stb.tar.gz -C deps/stb --strip-components=1
+          ls -lh deps/
 
       - name: Configure iOS Xcode project
         run: |
           cmake -S ios -B build_ios -G Xcode \
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL=OFF -DSDL_OPENGLES=ON \
+            -DFETCHCONTENT_SOURCE_DIR_SDL3="$PWD/deps/sdl3" \
+            -DFETCHCONTENT_SOURCE_DIR_IMGUI="$PWD/deps/imgui" \
+            -DFETCHCONTENT_SOURCE_DIR_GLM="$PWD/deps/glm" \
+            -DFETCHCONTENT_SOURCE_DIR_STB="$PWD/deps/stb"
 
       - name: Build ForgePlayer and ForgeEditor (unsigned device arm64)
         run: |
