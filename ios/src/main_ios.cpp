@@ -79,6 +79,7 @@ struct AppState {
     int matPresetIdx = -1;
     GLuint prevColorTex = 0, prevRoughTex = 0, prevNormTex = 0;
     bool prevDirty = true;
+    std::string matSaveDir = "generated_materials";
     std::string matStatus;
     EntityId selectedId = kNoEntity;
     glm::vec3 editorCamPos{0.f, 11.f, 22.f};
@@ -757,14 +758,39 @@ void drawFrame(AppState& s, float dt) {
                     bool ch = false;
                     ch |= ImGui::ColorEdit3("Main color", &s.matRecipe.colorA.x);
                     ch |= ImGui::ColorEdit3("Second color", &s.matRecipe.colorB.x);
-                    ch |= ImGui::ColorEdit3("Accent", &s.matRecipe.colorC.x);
+                    ch |= ImGui::ColorEdit3("Accent (cracks, mortar, rust)", &s.matRecipe.colorC.x);
                     ch |= ImGui::SliderFloat("Pattern scale", &s.matRecipe.scale, 1.f, 12.f, "%.0f");
                     ch |= ImGui::SliderFloat("Color variation", &s.matRecipe.contrast, 0.f, 2.f);
                     ch |= ImGui::SliderFloat("Fine detail", &s.matRecipe.detail, 0.f, 1.f);
                     ch |= ImGui::SliderFloat("Wear / dirt", &s.matRecipe.wear, 0.f, 1.f);
-                    ch |= ImGui::SliderFloat("Bump", &s.matRecipe.bump, 0.f, 3.f);
+                    ch |= ImGui::SliderFloat("Bumpiness", &s.matRecipe.bump, 0.f, 3.f);
+                    ch |= ImGui::SliderFloat("Roughness (min)", &s.matRecipe.roughMin, 0.f, 1.f);
+                    ch |= ImGui::SliderFloat("Roughness (max)", &s.matRecipe.roughMax, 0.f, 1.f);
                     ch |= ImGui::SliderFloat("Metallic", &s.matRecipe.metallic, 0.f, 1.f);
-                    ch |= ImGui::DragInt("Seed", &s.matRecipe.seed, 1, 1, 9999);
+
+                    ImGui::InputInt("##MatSeed", &s.matRecipe.seed, 0);
+                    ImGui::SameLine();
+                    if (ImGui::Button("-##sd") && s.matRecipe.seed > 1) { --s.matRecipe.seed; ch = true; }
+                    ImGui::SameLine();
+                    if (ImGui::Button("+##sd")) { ++s.matRecipe.seed; ch = true; }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Random##sd")) {
+                        s.matRecipe.seed = 1 + (int)((SDL_GetTicks() * 2654435761u) % 9999u);
+                        ch = true;
+                    }
+                    ImGui::SameLine();
+                    ImGui::Text("Seed");
+
+                    static const int kSizes[4] = {128, 256, 512, 1024};
+                    static const char* kSizeLbl[4] = {"128 px", "256 px", "512 px", "1024 px"};
+                    int szIdx = 2;
+                    for (int i = 0; i < 4; ++i) if (s.matRecipe.size == kSizes[i]) szIdx = i;
+                    if (ImGui::Combo("Image size", &szIdx, kSizeLbl, 4)) s.matRecipe.size = kSizes[szIdx];
+
+                    char dirBuf[128];
+                    std::snprintf(dirBuf, sizeof(dirBuf), "%s", s.matSaveDir.c_str());
+                    if (ImGui::InputText("Save images in", dirBuf, sizeof(dirBuf))) s.matSaveDir = dirBuf;
+
                     if (ch) s.prevDirty = true;
 
                     if (s.prevDirty || !s.prevColorTex) {
@@ -778,23 +804,22 @@ void drawFrame(AppState& s, float dt) {
                     }
 
                     const float th = std::min((pw - 44.f * uis) / 3.f, 92.f * uis);
-                    ImGui::TextDisabled("Color / Roughness / Normal");
+                    ImGui::TextDisabled("Color map / Roughness map / Normal map");
                     ImGui::Image((ImTextureID)(intptr_t)s.prevColorTex, ImVec2(th, th)); ImGui::SameLine();
                     ImGui::Image((ImTextureID)(intptr_t)s.prevRoughTex, ImVec2(th, th)); ImGui::SameLine();
                     ImGui::Image((ImTextureID)(intptr_t)s.prevNormTex,  ImVec2(th, th));
+                    ImGui::TextWrapped("These tile seamlessly. Three PNG files are saved, so you can also open them in an image editor.");
 
                     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.00f, 0.68f, 0.42f, 1.f));
-                    if (ImGui::Button("Generate & Apply to Object", ImVec2(-1.f, 36.f * uis))) {
-                        char* pref = SDL_GetPrefPath("Forge", "Materials");
+                    if (ImGui::Button("Generate and add to materials", ImVec2(-1.f, 36.f * uis))) {
+                        char* pref = SDL_GetPrefPath("Forge", s.matSaveDir.empty() ? "generated_materials" : s.matSaveDir.c_str());
                         std::string dir = pref ? std::string(pref) : ".";
                         if (pref) SDL_free(pref);
-                        MaterialRecipe gen = s.matRecipe;
-                        gen.size = 256; // Fast, crisp mobile PBR maps
                         Material out;
                         std::string err;
-                        if (generateMaterial(gen, dir, out, err)) {
+                        if (generateMaterial(s.matRecipe, dir, out, err)) {
                             sel->material = s.scene.addMaterial(out);
-                            s.matStatus = "Applied: " + out.name;
+                            s.matStatus = "Added & applied: " + out.name;
                         } else {
                             s.matStatus = "Error: " + err;
                         }
