@@ -96,6 +96,7 @@ struct AppState {
     float edPanelW = 0.f;
     // 3D RGB gizmo drag state (0=X red, 1=Y green, 2=Z blue)
     int gizmoAxis = -1;
+    int scaleSign = 1;
     SDL_FingerID gizmoFinger = 0;
     glm::vec2 gizmoLast{0.f};
     glm::vec2 gizmoDir{1.f, 0.f};
@@ -357,7 +358,65 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
                     return true;
                 };
                 glm::vec2 p0;
-                if (proj(sel->position, p0)) {
+                const glm::mat4 world = s.scene.worldMatrix(s.selectedId);
+                const glm::vec3 localAxes[3] = {
+                    glm::length(glm::vec3(world[0])) > 1e-4f ? glm::normalize(glm::vec3(world[0])) : glm::vec3(1,0,0),
+                    glm::length(glm::vec3(world[1])) > 1e-4f ? glm::normalize(glm::vec3(world[1])) : glm::vec3(0,1,0),
+                    glm::length(glm::vec3(world[2])) > 1e-4f ? glm::normalize(glm::vec3(world[2])) : glm::vec3(0,0,1),
+                };
+                if (s.edTool == 2) {
+                    // New Roblox-style 6 face-handle Scale gizmo hit test
+                    const glm::vec3 he = s.scene.localHalfExtents(*sel);
+                    const glm::vec3 boxCenter = glm::vec3(s.scene.meshMatrix(s.selectedId)[3]);
+                    const glm::vec3 worldHalf(
+                        glm::length(glm::vec3(world[0])) * he.x,
+                        glm::length(glm::vec3(world[1])) * he.y,
+                        glm::length(glm::vec3(world[2])) * he.z);
+                    const float camDist = std::max(glm::length(boxCenter - s.camera.position), 0.5f);
+                    const float visualReach = std::clamp(camDist * 0.42f, 2.f, 60.f);
+                    const float handleGap = std::clamp(camDist * 0.045f, 0.12f, 8.f);
+                    glm::vec3 visualAnchor = boxCenter;
+                    glm::vec2 testC;
+                    if (!proj(boxCenter, testC)) {
+                        const glm::vec3 pAhead = s.camera.position + s.camera.forward() * std::clamp(camDist * 0.35f, 4.f, 25.f);
+                        const glm::vec3 dLocal = pAhead - boxCenter;
+                        visualAnchor = boxCenter
+                            + localAxes[0] * std::clamp(glm::dot(dLocal, localAxes[0]), -worldHalf.x, worldHalf.x)
+                            + localAxes[1] * std::clamp(glm::dot(dLocal, localAxes[1]), -worldHalf.y, worldHalf.y)
+                            + localAxes[2] * std::clamp(glm::dot(dLocal, localAxes[2]), -worldHalf.z, worldHalf.z);
+                    }
+                    int bestAxis = -1, bestSign = 1;
+                    float bestD = 32.f;
+                    glm::vec2 bestDir(1, 0);
+                    for (int a = 0; a < 3; ++a) {
+                        for (int sgn : {-1, 1}) {
+                            const glm::vec3 dir = localAxes[a] * (float)sgn;
+                            glm::vec3 visFace = boxCenter + dir * worldHalf[a];
+                            glm::vec2 tmp;
+                            if (!proj(visFace, tmp) || tmp.x < 12.f || tmp.x > (float)s.logW - 12.f || tmp.y < 12.f || tmp.y > (float)s.logH - 12.f) {
+                                visFace = visualAnchor + dir * std::min(worldHalf[a], visualReach);
+                            }
+                            glm::vec2 sf, st;
+                            if (!proj(visFace + dir * handleGap, st)) continue;
+                            const float d = glm::length(glm::vec2(fx, fy) - st);
+                            if (d < bestD) {
+                                bestD = d;
+                                bestAxis = a;
+                                bestSign = sgn;
+                                if (proj(visFace, sf) && glm::length(st - sf) > 1e-3f) bestDir = glm::normalize(st - sf);
+                                else if (proj(boxCenter, sf) && glm::length(st - sf) > 1e-3f) bestDir = glm::normalize(st - sf);
+                            }
+                        }
+                    }
+                    if (bestAxis >= 0) {
+                        s.gizmoAxis = bestAxis;
+                        s.scaleSign = bestSign;
+                        s.gizmoFinger = fid;
+                        s.gizmoLast = {fx, fy};
+                        s.gizmoDir = bestDir;
+                        return;
+                    }
+                } else if (proj(sel->position, p0)) {
                     const float distCam = glm::length(s.camera.position - sel->position);
                     const float axisLen = std::clamp(distCam * 0.22f, 2.0f, 10.0f);
                     const glm::vec3 dirs[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
@@ -429,7 +488,19 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
             if (Entity* sel = s.scene.get(s.selectedId)) {
                 if (s.edTool == 0)      sel->position[s.gizmoAxis] += projDelta * 0.05f;
                 else if (s.edTool == 1) sel->rotation[s.gizmoAxis] += projDelta * 0.6f;
-                else                    sel->scale[s.gizmoAxis] = std::max(0.1f, sel->scale[s.gizmoAxis] + projDelta * 0.04f);
+                else {
+                    // New Roblox-style one-side Scale: grows dragged face while keeping opposite face anchored!
+                    const glm::mat4 world = s.scene.worldMatrix(s.selectedId);
+                    const glm::vec3 axisW = glm::length(glm::vec3(world[s.gizmoAxis])) > 1e-4f
+                        ? glm::normalize(glm::vec3(world[s.gizmoAxis])) : glm::vec3(0.f);
+                    const float heLocal = s.scene.localHalfExtents(*sel)[s.gizmoAxis];
+                    const float oldScale = sel->scale[s.gizmoAxis];
+                    const float delta = projDelta * 0.04f;
+                    const float newScale = std::max(0.1f, oldScale + delta);
+                    const float actualDelta = newScale - oldScale;
+                    sel->scale[s.gizmoAxis] = newScale;
+                    sel->position += axisW * ((float)s.scaleSign * actualDelta * (heLocal / std::max(oldScale, 1e-4f)));
+                }
             }
             return;
         }
@@ -742,16 +813,79 @@ void drawFrame(AppState& s, float dt) {
                             }
                         }
                     } else if (s.edTool == 2) {
-                        // PC-style Scale: 6 face-handle shafts + crisp square cube end caps
+                        // New PC Roblox-style Scale gizmo: 6 face-handle orbs, clamped on huge objects, depth-sorted, wireframe bounds when dragging!
+                        const glm::mat4 world = s.scene.worldMatrix(s.selectedId);
+                        const glm::vec3 localAxes[3] = {
+                            glm::length(glm::vec3(world[0])) > 1e-4f ? glm::normalize(glm::vec3(world[0])) : glm::vec3(1,0,0),
+                            glm::length(glm::vec3(world[1])) > 1e-4f ? glm::normalize(glm::vec3(world[1])) : glm::vec3(0,1,0),
+                            glm::length(glm::vec3(world[2])) > 1e-4f ? glm::normalize(glm::vec3(world[2])) : glm::vec3(0,0,1),
+                        };
+                        const glm::vec3 he = s.scene.localHalfExtents(*sel);
+                        const glm::vec3 boxCenter = glm::vec3(s.scene.meshMatrix(s.selectedId)[3]);
+                        const glm::vec3 worldHalf(
+                            glm::length(glm::vec3(world[0])) * he.x,
+                            glm::length(glm::vec3(world[1])) * he.y,
+                            glm::length(glm::vec3(world[2])) * he.z);
+                        const float camDist = std::max(glm::length(boxCenter - s.camera.position), 0.5f);
+                        const float visualReach = std::clamp(camDist * 0.42f, 2.f, 60.f);
+                        const float handleGap = std::clamp(camDist * 0.045f, 0.12f, 8.f);
+                        const float handleRadius = 8.5f * uis;
+                        glm::vec3 visualAnchor = boxCenter;
+                        ImVec2 testC;
+                        if (!proj(boxCenter, testC)) {
+                            const glm::vec3 pAhead = s.camera.position + s.camera.forward() * std::clamp(camDist * 0.35f, 4.f, 25.f);
+                            const glm::vec3 dLocal = pAhead - boxCenter;
+                            visualAnchor = boxCenter
+                                + localAxes[0] * std::clamp(glm::dot(dLocal, localAxes[0]), -worldHalf.x, worldHalf.x)
+                                + localAxes[1] * std::clamp(glm::dot(dLocal, localAxes[1]), -worldHalf.y, worldHalf.y)
+                                + localAxes[2] * std::clamp(glm::dot(dLocal, localAxes[2]), -worldHalf.z, worldHalf.z);
+                        }
+                        if (s.gizmoAxis >= 0) {
+                            const glm::vec3 ex = localAxes[0] * worldHalf.x, ey = localAxes[1] * worldHalf.y, ez = localAxes[2] * worldHalf.z;
+                            glm::vec3 corners[8] = {
+                                boxCenter - ex - ey - ez, boxCenter + ex - ey - ez, boxCenter + ex + ey - ez, boxCenter - ex + ey - ez,
+                                boxCenter - ex - ey + ez, boxCenter + ex - ey + ez, boxCenter + ex + ey + ez, boxCenter - ex + ey + ez
+                            };
+                            ImVec2 sc[8]; bool okC[8];
+                            for (int i = 0; i < 8; ++i) okC[i] = proj(corners[i], sc[i]);
+                            static const int edges[12][2] = {{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+                            for (auto& ed : edges) if (okC[ed[0]] && okC[ed[1]]) bg->AddLine(sc[ed[0]], sc[ed[1]], IM_COL32(255, 220, 90, 125), 1.5f);
+                        }
+                        struct SHandle { int a, sgn; ImVec2 sf, st; bool okF, okT; float depth; };
+                        SHandle hs[6];
+                        int idx = 0;
                         for (int a = 0; a < 3; ++a) {
-                            const ImU32 c = (s.gizmoAxis == a) ? hotCol : cols[a];
-                            for (int sign : {-1, 1}) {
-                                ImVec2 p1;
-                                if (!proj(origin + axes[a] * (axisLen * (float)sign), p1)) continue;
-                                bg->AddLine(p0, p1, c, (s.gizmoAxis == a) ? 4.f : 3.f);
-                                bg->AddRectFilled(ImVec2(p1.x - 7, p1.y - 7), ImVec2(p1.x + 7, p1.y + 7), c);
-                                bg->AddRect(ImVec2(p1.x - 7, p1.y - 7), ImVec2(p1.x + 7, p1.y + 7), IM_COL32(0, 0, 0, 180));
+                            for (int sgn : {-1, 1}) {
+                                const glm::vec3 dir = localAxes[a] * (float)sgn;
+                                glm::vec3 visFace = boxCenter + dir * worldHalf[a];
+                                ImVec2 tmp;
+                                if (!proj(visFace, tmp) || tmp.x < 12.f || tmp.x > disp.x - 12.f || tmp.y < 12.f || tmp.y > disp.y - 12.f) {
+                                    visFace = visualAnchor + dir * std::min(worldHalf[a], visualReach);
+                                }
+                                glm::vec3 tip = visFace + dir * handleGap;
+                                hs[idx].a = a;
+                                hs[idx].sgn = sgn;
+                                hs[idx].okF = proj(visFace, hs[idx].sf);
+                                hs[idx].okT = proj(tip, hs[idx].st);
+                                hs[idx].depth = glm::length(tip - s.camera.position);
+                                ++idx;
                             }
+                        }
+                        int order[6] = {0, 1, 2, 3, 4, 5};
+                        std::sort(order, order + 6, [&](int i, int j) { return hs[i].depth > hs[j].depth; });
+                        for (int oi = 0; oi < 6; ++oi) {
+                            const SHandle& h = hs[order[oi]];
+                            if (!h.okT) continue;
+                            const bool isHot = (s.gizmoAxis == h.a && s.scaleSign == h.sgn);
+                            const bool isOpp = (s.gizmoAxis == h.a && s.scaleSign == -h.sgn);
+                            const ImU32 baseCol = cols[h.a];
+                            const ImU32 c = isHot ? hotCol : baseCol;
+                            const float r = isHot ? handleRadius * 1.18f : handleRadius;
+                            if (h.okF) bg->AddLine(h.sf, h.st, isHot ? hotCol : ((baseCol & 0x00FFFFFF) | (190u << 24)), isHot ? 3.f : 2.f);
+                            bg->AddCircleFilled(h.st, r + 1.5f, IM_COL32(15, 18, 22, isOpp ? 160 : 210));
+                            bg->AddCircleFilled(h.st, r, c);
+                            bg->AddCircleFilled(ImVec2(h.st.x - r * 0.3f, h.st.y - r * 0.3f), r * 0.32f, IM_COL32(255, 255, 255, isHot ? 175 : 125));
+                            if (isHot) bg->AddCircle(h.st, r + 3.f, IM_COL32(255, 235, 140, 200), 20, 1.5f);
                         }
                     } else {
                         // PC-style Move: thick RGB shafts + filled triangle arrowheads + white center pivot
