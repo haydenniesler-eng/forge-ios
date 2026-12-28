@@ -99,13 +99,17 @@ struct AppState {
     SDL_FingerID gizmoFinger = 0;
     glm::vec2 gizmoLast{0.f};
     glm::vec2 gizmoDir{1.f, 0.f};
-    // Simple on-screen GUI widgets (visible in Play mode)
+    // Simple on-screen GUI widgets (visible & interactive in Play mode, with optional Lua scripts!)
     struct GuiWidget {
         int type = 0; // 0 Label, 1 Button, 2 Bar
         std::string text = "Hello Forge";
         float x = 0.5f, y = 0.12f; // normalized 0..1 screen position
         float w = 180.f, h = 42.f;
         glm::vec3 color{0.00f, 0.68f, 0.42f};
+        bool visible = true;
+        int clicks = 0;
+        std::string scriptSource;
+        std::string status;
     };
     std::vector<GuiWidget> guiWidgets;
     int selGuiIdx = -1;
@@ -341,8 +345,8 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
         if (!s.isEditorPlaying && s.showInspector && fx >= (float)s.logW - s.edPanelW - 18.f) {
             return; // Touch started on the Editor Inspector panel — let ImGui scroll it without moving camera!
         }
-        // Check 3D RGB gizmo handle hit in Editor viewport (Move/Rotate/Scale)
-        if (!s.isEditorPlaying && s.selectedId != kNoEntity) {
+        // Check 3D RGB gizmo handle hit in Editor viewport (disabled in Select/None mode: edTool == 3)
+        if (!s.isEditorPlaying && s.edTool != 3 && s.selectedId != kNoEntity) {
             if (Entity* sel = s.scene.get(s.selectedId)) {
                 const glm::mat4 vp = s.camera.projection((float)s.width / std::max((float)s.height, 1.f)) * s.camera.view();
                 auto proj = [&](const glm::vec3& wp, glm::vec2& out) -> bool {
@@ -696,9 +700,10 @@ void drawFrame(AppState& s, float dt) {
         ImGui::End();
 
 #ifdef FORGE_EDITOR_MOBILE
-        // Draw 3D RGB Move/Rotate/Scale gizmo over selected object in Editor mode
-        if (!s.isEditorPlaying && !s.pauseOpen) {
+        // Draw PC-style 3D RGB Move/Rotate/Scale gizmo on BACKGROUND draw list (never bleeds through UI panels!)
+        if (!s.isEditorPlaying && !s.pauseOpen && s.edTool != 3) {
             if (Entity* sel = s.scene.get(s.selectedId)) {
+                ImDrawList* bg = ImGui::GetBackgroundDrawList();
                 const glm::mat4 vp = s.camera.projection((float)s.width / std::max((float)s.height, 1.f)) * s.camera.view();
                 auto proj = [&](const glm::vec3& wp, ImVec2& out) -> bool {
                     glm::vec4 c = vp * glm::vec4(wp, 1.f);
@@ -707,38 +712,110 @@ void drawFrame(AppState& s, float dt) {
                     out = ImVec2((ndc.x * 0.5f + 0.5f) * disp.x, (0.5f - ndc.y * 0.5f) * disp.y);
                     return true;
                 };
+                const glm::vec3 origin = sel->position;
                 ImVec2 p0;
-                if (proj(sel->position, p0)) {
-                    const float distCam = glm::length(s.camera.position - sel->position);
+                if (proj(origin, p0)) {
+                    const float distCam = glm::length(s.camera.position - origin);
                     const float axisLen = std::clamp(distCam * 0.22f, 2.0f, 10.0f);
-                    const glm::vec3 dirs[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
-                    const ImU32 cols[3] = {IM_COL32(255, 65, 65, 255), IM_COL32(65, 235, 95, 255), IM_COL32(65, 145, 255, 255)};
-                    const char* lbls[3] = {"X", "Y", "Z"};
-                    for (int a = 0; a < 3; ++a) {
-                        ImVec2 p1;
-                        if (!proj(sel->position + dirs[a] * axisLen, p1)) continue;
-                        dl->AddLine(p0, p1, cols[a], (s.gizmoAxis == a) ? 6.f : 4.f);
-                        if (s.edTool == 2)      dl->AddRectFilled(ImVec2(p1.x - 8, p1.y - 8), ImVec2(p1.x + 8, p1.y + 8), cols[a]);
-                        else if (s.edTool == 1) dl->AddCircle(p1, 9.f, cols[a], 16, 3.f);
-                        else                    dl->AddCircleFilled(p1, 9.f, cols[a], 16);
-                        dl->AddText(ImVec2(p1.x + 11, p1.y - 7), cols[a], lbls[a]);
+                    const glm::vec3 axes[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
+                    const ImU32 cols[3] = {IM_COL32(235, 65, 65, 255), IM_COL32(65, 210, 85, 255), IM_COL32(65, 140, 245, 255)};
+                    const ImU32 hotCol = IM_COL32(255, 225, 75, 255);
+
+                    if (s.edTool == 1) {
+                        // PC-style Rotate: 3 full 3D circular RGB rings (front bright, back faint)
+                        const int segs = 48;
+                        for (int a = 0; a < 3; ++a) {
+                            const glm::vec3 u = axes[(a + 1) % 3], v = axes[(a + 2) % 3];
+                            const ImU32 baseCol = (s.gizmoAxis == a) ? hotCol : cols[a];
+                            ImVec2 prevPt; bool prevOk = false, prevFront = false;
+                            for (int k = 0; k <= segs; ++k) {
+                                const float ang = 6.2831853f * (float)k / (float)segs;
+                                const glm::vec3 P = origin + (u * std::cos(ang) + v * std::sin(ang)) * axisLen;
+                                ImVec2 pt; bool ok = proj(P, pt);
+                                bool fr = glm::dot(P - origin, s.camera.position - origin) >= 0.f;
+                                if (k > 0 && ok && prevOk) {
+                                    bool bothFr = fr && prevFront;
+                                    ImU32 cc = bothFr ? baseCol : ((baseCol & 0x00FFFFFF) | (70u << 24));
+                                    bg->AddLine(prevPt, pt, cc, bothFr ? 3.5f : 1.5f);
+                                }
+                                prevPt = pt; prevOk = ok; prevFront = fr;
+                            }
+                        }
+                    } else if (s.edTool == 2) {
+                        // PC-style Scale: 6 face-handle shafts + crisp square cube end caps
+                        for (int a = 0; a < 3; ++a) {
+                            const ImU32 c = (s.gizmoAxis == a) ? hotCol : cols[a];
+                            for (int sign : {-1, 1}) {
+                                ImVec2 p1;
+                                if (!proj(origin + axes[a] * (axisLen * (float)sign), p1)) continue;
+                                bg->AddLine(p0, p1, c, (s.gizmoAxis == a) ? 4.f : 3.f);
+                                bg->AddRectFilled(ImVec2(p1.x - 7, p1.y - 7), ImVec2(p1.x + 7, p1.y + 7), c);
+                                bg->AddRect(ImVec2(p1.x - 7, p1.y - 7), ImVec2(p1.x + 7, p1.y + 7), IM_COL32(0, 0, 0, 180));
+                            }
+                        }
+                    } else {
+                        // PC-style Move: thick RGB shafts + filled triangle arrowheads + white center pivot
+                        for (int a = 0; a < 3; ++a) {
+                            const ImU32 c = (s.gizmoAxis == a) ? hotCol : cols[a];
+                            ImVec2 p1;
+                            if (!proj(origin + axes[a] * axisLen, p1)) continue;
+                            bg->AddLine(p0, p1, c, (s.gizmoAxis == a) ? 5.f : 3.5f);
+                            float dx = p1.x - p0.x, dy = p1.y - p0.y;
+                            float l = std::sqrt(dx * dx + dy * dy);
+                            if (l > 6.f) {
+                                dx /= l; dy /= l;
+                                float px = -dy, py = dx;
+                                ImVec2 base(p1.x - dx * 16.f, p1.y - dy * 16.f);
+                                ImVec2 tip(p1.x + dx * 4.f, p1.y + dy * 4.f);
+                                bg->AddTriangleFilled(tip, ImVec2(base.x + px * 7.f, base.y + py * 7.f),
+                                                      ImVec2(base.x - px * 7.f, base.y - py * 7.f), c);
+                            }
+                        }
+                        bg->AddCircleFilled(p0, 5.f, IM_COL32(255, 255, 255, 235), 14);
                     }
                 }
             }
         }
-        // Render user-created GUI widgets during Play mode
+        // Render interactive user-created GUI widgets during Play mode
         if (s.isEditorPlaying && !s.pauseOpen) {
             for (size_t i = 0; i < s.guiWidgets.size(); ++i) {
-                const auto& gw = s.guiWidgets[i];
+                auto& gw = s.guiWidgets[i];
+                if (!gw.visible) continue;
                 ImVec2 pos(gw.x * disp.x - gw.w * 0.5f, gw.y * disp.y - gw.h * 0.5f);
-                ImU32 bg = IM_COL32((int)(gw.color.r * 255), (int)(gw.color.g * 255), (int)(gw.color.b * 255), 225);
-                if (gw.type == 0) {
-                    ImVec2 ts = ImGui::CalcTextSize(gw.text.c_str());
-                    dl->AddText(ImVec2(gw.x * disp.x - ts.x * 0.5f, gw.y * disp.y - ts.y * 0.5f), bg, gw.text.c_str());
+                ImVec4 col4(gw.color.r, gw.color.g, gw.color.b, 0.92f);
+                if (gw.type == 1) {
+                    // Real clickable button with optional Lua onClick() script!
+                    ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
+                    ImGui::SetNextWindowSize(ImVec2(gw.w, gw.h), ImGuiCond_Always);
+                    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+                    ImGui::Begin(("##UserGuiBtn" + std::to_string(i)).c_str(), nullptr,
+                                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings);
+                    ImGui::PushStyleColor(ImGuiCol_Button, col4);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(std::min(col4.x + 0.1f, 1.f), std::min(col4.y + 0.1f, 1.f), std::min(col4.z + 0.1f, 1.f), 1.f));
+                    if (ImGui::Button(gw.text.c_str(), ImVec2(gw.w, gw.h))) {
+                        ++gw.clicks;
+                        std::string err;
+                        if (!gw.scriptSource.empty()) {
+                            if (!ScriptEngine::runGuiClick(s.scene, gw.scriptSource, gw.text, gw.visible, gw.color, gw.clicks, err)) {
+                                gw.status = "[ERR] " + err;
+                            } else {
+                                gw.status.clear();
+                            }
+                        }
+                    }
+                    ImGui::PopStyleColor(2);
+                    ImGui::End();
+                    ImGui::PopStyleVar();
                 } else {
-                    dl->AddRectFilled(pos, ImVec2(pos.x + gw.w, pos.y + gw.h), bg, 10.f);
-                    ImVec2 ts = ImGui::CalcTextSize(gw.text.c_str());
-                    dl->AddText(ImVec2(pos.x + (gw.w - ts.x) * 0.5f, pos.y + (gw.h - ts.y) * 0.5f), IM_COL32(255, 255, 255, 255), gw.text.c_str());
+                    ImU32 bgc = IM_COL32((int)(gw.color.r * 255), (int)(gw.color.g * 255), (int)(gw.color.b * 255), 225);
+                    if (gw.type == 0) {
+                        ImVec2 ts = ImGui::CalcTextSize(gw.text.c_str());
+                        dl->AddText(ImVec2(gw.x * disp.x - ts.x * 0.5f, gw.y * disp.y - ts.y * 0.5f), bgc, gw.text.c_str());
+                    } else {
+                        dl->AddRectFilled(pos, ImVec2(pos.x + gw.w, pos.y + gw.h), bgc, 10.f);
+                        ImVec2 ts = ImGui::CalcTextSize(gw.text.c_str());
+                        dl->AddText(ImVec2(pos.x + (gw.w - ts.x) * 0.5f, pos.y + (gw.h - ts.y) * 0.5f), IM_COL32(255, 255, 255, 255), gw.text.c_str());
+                    }
                 }
             }
         }
@@ -757,15 +834,18 @@ void drawFrame(AppState& s, float dt) {
             ImGui::Separator();
 
             if (s.edTab == 0) {
-                // Touch-friendly Move / Rotate / Scale tool switcher + nudge buttons
+                // Touch-friendly Select (No Gizmo) / Move / Rotate / Scale tool switcher + nudge buttons
+                ImGui::PushStyleColor(ImGuiCol_Button, s.edTool == 3 ? ImVec4(0.00f, 0.68f, 0.42f, 1.f) : ImVec4(0.16f, 0.18f, 0.23f, 1.f));
+                if (ImGui::SmallButton("Select")) s.edTool = 3;
+                ImGui::PopStyleColor(); ImGui::SameLine();
                 ImGui::PushStyleColor(ImGuiCol_Button, s.edTool == 0 ? ImVec4(0.00f, 0.68f, 0.42f, 1.f) : ImVec4(0.16f, 0.18f, 0.23f, 1.f));
-                if (ImGui::Button("Move")) s.edTool = 0;
+                if (ImGui::SmallButton("Move")) s.edTool = 0;
                 ImGui::PopStyleColor(); ImGui::SameLine();
                 ImGui::PushStyleColor(ImGuiCol_Button, s.edTool == 1 ? ImVec4(0.00f, 0.68f, 0.42f, 1.f) : ImVec4(0.16f, 0.18f, 0.23f, 1.f));
-                if (ImGui::Button("Rotate")) s.edTool = 1;
+                if (ImGui::SmallButton("Rotate")) s.edTool = 1;
                 ImGui::PopStyleColor(); ImGui::SameLine();
                 ImGui::PushStyleColor(ImGuiCol_Button, s.edTool == 2 ? ImVec4(0.00f, 0.68f, 0.42f, 1.f) : ImVec4(0.16f, 0.18f, 0.23f, 1.f));
-                if (ImGui::Button("Scale")) s.edTool = 2;
+                if (ImGui::SmallButton("Scale")) s.edTool = 2;
                 ImGui::PopStyleColor();
                 if (Entity* selT = s.scene.get(s.selectedId)) {
                     const float d = (s.edTool == 1) ? (s.edStep * 15.f) : s.edStep;
@@ -1065,14 +1145,16 @@ void drawFrame(AppState& s, float dt) {
                         if (ImGui::Button("+ Attach New Script", ImVec2(-1.f, 34.f * uis))) {
                             ScriptAsset ns;
                             ns.name = sel->name + "Script";
-                            ns.source = "function onStart()\n  -- runs when Play starts\nend\n\nfunction onUpdate(dt)\n  -- self.rotY = self.rotY + 60 * dt\nend\n";
+                            ns.source = "function onStart()\n  print(\"Hello from \" .. self:getName())\nend\n\nfunction onUpdate(dt)\n  self:rotate(0, 45 * dt, 0)\nend\n";
                             sel->script = s.scene.addScript(ns);
                         }
                     } else {
                         ImGui::TextColored(ImVec4(0.00f, 0.85f, 0.52f, 1.f), "%s", sa->name.c_str());
-                        if (ImGui::SmallButton("Spin")) sa->source = "function onUpdate(dt)\n  self.rotY = self.rotY + 60 * dt\nend\n";
+                        if (ImGui::SmallButton("Spin")) sa->source = "function onUpdate(dt)\n  self:rotate(0, 60 * dt, 0)\nend\n";
                         ImGui::SameLine();
-                        if (ImGui::SmallButton("Bounce")) sa->source = "local t = 0\nlocal y0 = 2\nfunction onStart()\n  y0 = self.y\nend\nfunction onUpdate(dt)\n  t = t + dt\n  self.y = y0 + math.sin(t * 4) * 1.2\nend\n";
+                        if (ImGui::SmallButton("Bounce")) sa->source = "local t = 0\nlocal x, y0, z = 0, 2, 0\nfunction onStart()\n  x, y0, z = self:getPosition()\nend\nfunction onUpdate(dt)\n  t = t + dt\n  self:setPosition(x, y0 + math.sin(t * 4) * 1.2, z)\nend\n";
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Rainbow")) sa->source = "local t = 0\nfunction onUpdate(dt)\n  t = t + dt\n  self:setColor(0.5 + 0.5 * math.sin(t), 0.5 + 0.5 * math.sin(t + 2), 0.5 + 0.5 * math.sin(t + 4))\nend\n";
                         ImGui::SameLine();
                         if (ImGui::SmallButton("Check")) {
                             std::string err;
@@ -1113,6 +1195,24 @@ void drawFrame(AppState& s, float dt) {
                     ImGui::SliderFloat("Width", &gw.w, 40.f, 400.f);
                     ImGui::SliderFloat("Height", &gw.h, 16.f, 140.f);
                     ImGui::ColorEdit3("Color", &gw.color.x);
+                    ImGui::Checkbox("Visible", &gw.visible);
+                    if (gw.type == 1) {
+                        ImGui::Separator();
+                        ImGui::TextDisabled("BUTTON CLICK SCRIPT (LUA)");
+                        if (ImGui::SmallButton("Counter")) gw.scriptSource = "function onClick()\n  gui.text = \"Clicks: \" .. gui.clicks\nend\n";
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Hide"))    gw.scriptSource = "function onClick()\n  gui.visible = false\nend\n";
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("ColorBall")) gw.scriptSource = "function onClick()\n  local b = find(\"Beach Ball\")\n  if b then b:setColor(math.random(), math.random(), math.random()) end\nend\n";
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Spawn"))   gw.scriptSource = "function onClick()\n  spawn(\"cube\", 0, 8, 0)\nend\n";
+                        char gsc[1024];
+                        std::snprintf(gsc, sizeof(gsc), "%s", gw.scriptSource.c_str());
+                        if (ImGui::InputTextMultiline("##GuiScript", gsc, sizeof(gsc), ImVec2(-1.f, 110.f * uis))) {
+                            gw.scriptSource = gsc;
+                        }
+                        if (!gw.status.empty()) ImGui::TextWrapped("%s", gw.status.c_str());
+                    }
                     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.18f, 0.20f, 1.f));
                     if (ImGui::Button("Delete GUI")) {
                         s.guiWidgets.erase(s.guiWidgets.begin() + s.selGuiIdx);

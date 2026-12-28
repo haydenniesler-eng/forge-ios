@@ -346,4 +346,67 @@ void ScriptEngine::stop() {
     if (g == m_impl) g = nullptr;
 }
 
+bool ScriptEngine::runGuiClick(Scene& scene, const std::string& source,
+                               std::string& text, bool& visible, glm::vec3& color, int& clicks,
+                               std::string& error) {
+    if (source.empty()) return true;
+    Impl tmp;
+    tmp.scene = &scene;
+    tmp.log = [&](bool isErr, const std::string& msg) { if (isErr) error = msg; };
+    Impl* prevG = g;
+    g = &tmp;
+
+    lua_State* L = luaL_newstate();
+    if (!L) { g = prevG; error = "Out of memory"; return false; }
+    luaL_requiref(L, "_G", luaopen_base, 1); lua_pop(L, 1);
+    luaL_requiref(L, "math", luaopen_math, 1); lua_pop(L, 1);
+    luaL_requiref(L, "string", luaopen_string, 1); lua_pop(L, 1);
+    luaL_requiref(L, "table", luaopen_table, 1); lua_pop(L, 1);
+
+    luaL_newmetatable(L, "ForgeEntity");
+    luaL_newlib(L, kEntityMethods);
+    lua_setfield(L, -2, "__index");
+    lua_pop(L, 1);
+
+    lua_register(L, "find", g_find);
+    lua_register(L, "spawn", g_spawn);
+    lua_register(L, "print", g_print);
+
+    lua_newtable(L);
+    lua_pushstring(L, text.c_str()); lua_setfield(L, -2, "text");
+    lua_pushboolean(L, visible ? 1 : 0); lua_setfield(L, -2, "visible");
+    lua_pushinteger(L, (lua_Integer)clicks); lua_setfield(L, -2, "clicks");
+    lua_pushnumber(L, color.r); lua_setfield(L, -2, "r");
+    lua_pushnumber(L, color.g); lua_setfield(L, -2, "g");
+    lua_pushnumber(L, color.b); lua_setfield(L, -2, "b");
+    lua_setglobal(L, "gui");
+
+    g_budget = 0;
+    lua_sethook(L, hook, LUA_MASKCOUNT, 5000);
+    bool ok = (luaL_loadbuffer(L, source.c_str(), source.size(), "gui_script") == LUA_OK) &&
+              (lua_pcall(L, 0, 0, 0) == LUA_OK);
+    if (ok) {
+        lua_getglobal(L, "onClick");
+        if (lua_isfunction(L, -1)) ok = (lua_pcall(L, 0, 0, 0) == LUA_OK);
+        else lua_pop(L, 1);
+    }
+    if (!ok) {
+        error = lua_tostring(L, -1) ? lua_tostring(L, -1) : "Lua error";
+    } else {
+        lua_getglobal(L, "gui");
+        if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "text");    if (lua_isstring(L, -1)) text = lua_tostring(L, -1); lua_pop(L, 1);
+            lua_getfield(L, -1, "visible"); if (lua_isboolean(L, -1)) visible = lua_toboolean(L, -1) != 0; lua_pop(L, 1);
+            lua_getfield(L, -1, "clicks");  if (lua_isinteger(L, -1)) clicks = (int)lua_tointeger(L, -1); lua_pop(L, 1);
+            lua_getfield(L, -1, "r");       if (lua_isnumber(L, -1)) color.r = (float)lua_tonumber(L, -1); lua_pop(L, 1);
+            lua_getfield(L, -1, "g");       if (lua_isnumber(L, -1)) color.g = (float)lua_tonumber(L, -1); lua_pop(L, 1);
+            lua_getfield(L, -1, "b");       if (lua_isnumber(L, -1)) color.b = (float)lua_tonumber(L, -1); lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+    }
+    lua_close(L);
+    g = prevG;
+    return ok;
+}
+
 } // namespace engine

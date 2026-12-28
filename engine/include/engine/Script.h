@@ -28,6 +28,11 @@ public:
     // Checks a script for syntax errors without running it. Returns false and fills 'error' on failure.
     static bool check(const std::string& source, std::string& error);
 
+    // Executes a GUI widget's Lua onClick() handler with real access to the scene & widget properties.
+    static bool runGuiClick(Scene& scene, const std::string& source,
+                            std::string& text, bool& visible, glm::vec3& color, int& clicks,
+                            std::string& error);
+
 private:
     Impl* m_impl;
 };
