@@ -89,6 +89,9 @@ struct AppState {
     std::string matStatus;
     std::string levelName = "my_level";
     std::string levelStatus;
+    bool autoSave = false;
+    float autoSaveInterval = 60.f;
+    float autoSaveTimer = 0.f;
     std::string scriptLog;
     ScriptEngine scripts;
     Scene playSnapshot;
@@ -336,6 +339,14 @@ void drawSettingsUI(AppState& s) {
         ImGui::SetNextItemWidth(-1.f);
         ImGui::SliderFloat("Rays Intensity", &env.underwaterRaysIntensity, 0.f, 3.f, "%.2f");
     }
+#ifdef FORGE_EDITOR_MOBILE
+    ImGui::Separator();
+    ImGui::Checkbox("Auto-Save Level", &s.autoSave);
+    if (s.autoSave) {
+        ImGui::SetNextItemWidth(-1.f);
+        ImGui::SliderFloat("Auto-Save Every", &s.autoSaveInterval, 15.f, 300.f, "%.0f s");
+    }
+#endif
 }
 
 void handleTouchEvent(AppState& s, const SDL_Event& ev) {
@@ -594,6 +605,19 @@ void drawFrame(AppState& s, float dt) {
 
 #ifdef FORGE_EDITOR_MOBILE
     if (!s.isEditorPlaying) {
+        if (s.autoSave && !s.pauseOpen) {
+            s.autoSaveTimer += dt;
+            if (s.autoSaveTimer >= s.autoSaveInterval) {
+                s.autoSaveTimer = 0.f;
+                char* pref = SDL_GetPrefPath("Forge", "Levels");
+                std::string dir = pref ? std::string(pref) : ".";
+                if (pref) SDL_free(pref);
+                std::string err;
+                if (saveScene(s.scene, dir + s.levelName + ".forge.json", err)) {
+                    s.levelStatus = "Auto-saved " + s.levelName;
+                }
+            }
+        }
         s.waterTime += dt * 0.65f;
         const float speed = 22.f;
         s.camera.yaw = s.editorCamYaw;
@@ -1065,6 +1089,54 @@ void drawFrame(AppState& s, float dt) {
                     } else s.levelStatus = "Err: " + err;
                 }
                 if (!s.levelStatus.empty()) ImGui::TextDisabled("%s", s.levelStatus.c_str());
+                ImGui::Checkbox("Auto-Save", &s.autoSave);
+                if (s.autoSave) {
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(90.f * uis);
+                    ImGui::SliderFloat("##ASInt", &s.autoSaveInterval, 15.f, 300.f, "%.0fs");
+                }
+                ImGui::TextDisabled("SAVED LEVELS");
+                ImGui::BeginChild("##SavedLvls", ImVec2(-1.f, disp.y * 0.14f), true);
+                {
+                    char* pref = SDL_GetPrefPath("Forge", "Levels");
+                    if (pref) {
+                        std::string dir(pref);
+                        SDL_free(pref);
+                        std::error_code ec;
+                        int count = 0;
+                        if (fs::exists(dir, ec)) {
+                            for (const auto& entry : fs::directory_iterator(dir, ec)) {
+                                if (!entry.is_regular_file()) continue;
+                                std::string fn = entry.path().filename().string();
+                                const std::string suffix = ".forge.json";
+                                if (fn.size() <= suffix.size() || fn.substr(fn.size() - suffix.size()) != suffix) continue;
+                                std::string stem = fn.substr(0, fn.size() - suffix.size());
+                                ImGui::PushID(stem.c_str());
+                                if (ImGui::SmallButton(stem.c_str())) {
+                                    std::string err;
+                                    if (loadScene(s.scene, entry.path().string(), err)) {
+                                        s.levelName = stem;
+                                        s.playerId = s.scene.findByName(s.scene.root(), "Player");
+                                        s.selectedId = kNoEntity;
+                                        s.physics.reset();
+                                        s.renderer.resetSwe();
+                                        s.levelStatus = "Loaded " + stem;
+                                    } else s.levelStatus = "Err: " + err;
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("Del")) {
+                                    std::error_code rec;
+                                    fs::remove(entry.path(), rec);
+                                    s.levelStatus = "Deleted " + stem;
+                                }
+                                ImGui::PopID();
+                                ++count;
+                            }
+                        }
+                        if (count == 0) ImGui::TextDisabled("No saved levels yet.");
+                    }
+                }
+                ImGui::EndChild();
                 ImGui::Separator();
 
                 ImGui::TextDisabled("EXPLORER");
