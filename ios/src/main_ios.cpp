@@ -499,7 +499,7 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
                     const float newScale = std::max(0.1f, oldScale + delta);
                     const float actualDelta = newScale - oldScale;
                     sel->scale[s.gizmoAxis] = newScale;
-                    sel->position += axisW * ((float)s.scaleSign * actualDelta * (heLocal / std::max(oldScale, 1e-4f)));
+                    sel->position += axisW * ((float)s.scaleSign * actualDelta * heLocal);
                 }
             }
             return;
