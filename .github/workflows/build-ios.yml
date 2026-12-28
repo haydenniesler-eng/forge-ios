@@ -41,6 +41,9 @@ jobs:
 
           curl -fSL -o deps/lua.tar.gz https://github.com/lua/lua/archive/refs/tags/v5.4.7.tar.gz
           mkdir -p deps/lua && tar -xzf deps/lua.tar.gz -C deps/lua --strip-components=1
+          sed -i '' 's/stat = system(cmd);/stat = -1; (void)cmd;/' deps/lua/loslib.c
+          sed -i '' 's/int stat = l_system(cmd);/int stat = -1; (void)cmd;/' deps/lua/loslib.c
+          sed -i '' 's/#define l_system(cmd).*/#define l_system(cmd) (-1)/' deps/lua/loslib.c
 
       - name: Configure iOS Xcode project
         run: |
