@@ -1390,6 +1390,7 @@ uniform vec3  uWhite;
 uniform vec2  uSunUV;
 uniform float uSunVis;
 uniform float uFlareStrength;
+uniform int   uFlareEnhanced;
 uniform float uRaysStrength;
 uniform vec3  uSunColor;
 uniform float uAspect;
@@ -1456,22 +1457,26 @@ vec3 computeLensFlare(vec2 uv, vec2 sunUV, float vis, float aspect, vec3 sunCol)
 
     vec3 flare = vec3(0.0);
     // Soft sun halo glow
-    flare += sunCol * (0.14 / (r * r * 14.0 + 0.08));
-    // Gentle chromatic rainbow ring around the sun
+    float enh = (uFlareEnhanced == 1) ? 1.55 : 1.0;
+    flare += sunCol * ((uFlareEnhanced == 1 ? 0.20 : 0.14) / (r * r * (uFlareEnhanced == 1 ? 9.5 : 14.0) + 0.07));
+    // Gentle chromatic rainbow ring around the sun (richer dispersion when Enhanced)
     float ringR = abs(r - 0.22);
     float ring = exp(-ringR * ringR * 120.0);
-    flare += vec3(0.95, 0.65, 0.35) * ring * 0.06;
+    flare += vec3(0.95, 0.65, 0.35) * ring * 0.06 * enh;
+    float ringG = abs(r - 0.228);
+    if (uFlareEnhanced == 1) flare += vec3(0.45, 0.98, 0.62) * exp(-ringG * ringG * 150.0) * 0.065;
     float ringB = abs(r - 0.235);
-    flare += vec3(0.35, 0.70, 1.0) * exp(-ringB * ringB * 140.0) * 0.05;
+    flare += vec3(0.35, 0.70, 1.0) * exp(-ringB * ringB * 140.0) * 0.05 * enh;
 
-    // Horizontal anamorphic streak
-    float streak = exp(-abs(d.y) * 52.0) * exp(-abs(d.x) * 2.1);
-    flare += mix(sunCol, vec3(0.65, 0.85, 1.0), 0.35) * streak * 0.22;
+    // Horizontal anamorphic streak (wider cinematic blue-cyan lens flare when Enhanced)
+    float streak = exp(-abs(d.y) * (uFlareEnhanced == 1 ? 38.0 : 52.0)) * exp(-abs(d.x) * (uFlareEnhanced == 1 ? 1.25 : 2.1));
+    flare += mix(sunCol, vec3(0.55, 0.82, 1.0), uFlareEnhanced == 1 ? 0.55 : 0.35) * streak * (uFlareEnhanced == 1 ? 0.38 : 0.22);
 
-    // Subtle 6-ray starburst
+    // Subtle 6-ray starburst (crisper 12-spike diffraction star when Enhanced)
     float ang = atan(d.y, d.x);
     float star = pow(abs(cos(ang * 3.0)), 24.0) * exp(-r * 6.5);
-    flare += sunCol * star * 0.16;
+    if (uFlareEnhanced == 1) star += pow(abs(cos(ang * 6.0 + 0.26)), 42.0) * exp(-r * 8.0) * 0.65;
+    flare += sunCol * star * (uFlareEnhanced == 1 ? 0.26 : 0.16);
 
     // Optical ghosts along the line from the sun through the screen center
     vec2 axis = -sunP;

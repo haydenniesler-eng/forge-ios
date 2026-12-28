@@ -1817,11 +1817,12 @@ glUniform1i(glGetUniformLocation(m_meshProg, "uCaustics"), (env.caustics && prim
     }
     const float sunDay = glm::smoothstep(-0.04f, 0.18f, sun.y);
     const glm::vec3 sunCol = glm::mix(glm::vec3(1.0f, 0.56f, 0.28f), glm::vec3(1.0f, 0.94f, 0.80f), glm::clamp(sun.y * 2.2f, 0.f, 1.f));
-    const float flareStrength = (!underwater ? 1.f : 0.f) * sunDay * std::max(env.sunIntensity, 0.f);
-    const float raysStrength  = (underwater ? 1.f : 0.f) * (0.25f + 0.75f * sunDay) * std::max(env.sunIntensity, 0.f);
+    const float flareStrength = (env.lensFlare && !underwater ? 1.f : 0.f) * sunDay * std::max(env.sunIntensity, 0.f) * std::max(env.lensFlareIntensity, 0.f);
+    const float raysStrength  = (env.underwaterRays && underwater ? 1.f : 0.f) * (0.25f + 0.75f * sunDay) * std::max(env.sunIntensity, 0.f) * std::max(env.underwaterRaysIntensity, 0.f);
     glUniform2f(glGetUniformLocation(m_toneProg, "uSunUV"), sunUV.x, sunUV.y);
     glUniform1f(glGetUniformLocation(m_toneProg, "uSunVis"), sunVis);
     glUniform1f(glGetUniformLocation(m_toneProg, "uFlareStrength"), flareStrength);
+    glUniform1i(glGetUniformLocation(m_toneProg, "uFlareEnhanced"), env.lensFlareEnhanced ? 1 : 0);
     glUniform1f(glGetUniformLocation(m_toneProg, "uRaysStrength"), raysStrength);
     glUniform3fv(glGetUniformLocation(m_toneProg, "uSunColor"), 1, glm::value_ptr(sunCol));
     glUniform1f(glGetUniformLocation(m_toneProg, "uAspect"), (float)m_w / (float)std::max(m_h, 1));

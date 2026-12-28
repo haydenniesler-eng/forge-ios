@@ -323,6 +323,19 @@ void drawSettingsUI(AppState& s) {
     ImGui::SliderFloat("Touch Sensitivity", &s.lookSens, 0.08f, 0.45f, "%.2f");
     ImGui::SetNextItemWidth(-1.f);
     ImGui::SliderFloat("Field of View", &s.fov, 55.f, 95.f, "%.0f deg");
+    ImGui::Separator();
+    Environment& env = s.scene.environment;
+    ImGui::Checkbox("Lens Flare", &env.lensFlare);
+    if (env.lensFlare) {
+        ImGui::Checkbox("Realistic / Cinema Flare", &env.lensFlareEnhanced);
+        ImGui::SetNextItemWidth(-1.f);
+        ImGui::SliderFloat("Flare Intensity", &env.lensFlareIntensity, 0.f, 3.f, "%.2f");
+    }
+    ImGui::Checkbox("Underwater Rays", &env.underwaterRays);
+    if (env.underwaterRays) {
+        ImGui::SetNextItemWidth(-1.f);
+        ImGui::SliderFloat("Rays Intensity", &env.underwaterRaysIntensity, 0.f, 3.f, "%.2f");
+    }
 }
 
 void handleTouchEvent(AppState& s, const SDL_Event& ev) {
@@ -960,11 +973,12 @@ void drawFrame(AppState& s, float dt) {
             ImGui::SetNextWindowSize(ImVec2(pw, disp.y - 20.f), ImGuiCond_Always);
             ImGui::Begin("##MobEdPanel", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
             ImGui::TextColored(ImVec4(0.00f, 0.85f, 0.52f, 1.f), "FORGE EDITOR");
-            if (ImGui::SmallButton("Scene"))  s.edTab = 0; ImGui::SameLine();
-            if (ImGui::SmallButton("Mat"))    s.edTab = 1; ImGui::SameLine();
-            if (ImGui::SmallButton("Script")) s.edTab = 2; ImGui::SameLine();
-            if (ImGui::SmallButton("GUI"))    s.edTab = 4; ImGui::SameLine();
-            if (ImGui::SmallButton("Sky"))    s.edTab = 3;
+            // Two clean tab rows so Sky is never clipped by the touch scrollbar
+            if (ImGui::Button("Scene"))  s.edTab = 0; ImGui::SameLine();
+            if (ImGui::Button("Mat"))    s.edTab = 1; ImGui::SameLine();
+            if (ImGui::Button("Script")) s.edTab = 2;
+            if (ImGui::Button("GUI"))    s.edTab = 4; ImGui::SameLine();
+            if (ImGui::Button("Sky"))    s.edTab = 3;
             ImGui::Separator();
 
             if (s.edTab == 0) {
@@ -1381,6 +1395,15 @@ void drawFrame(AppState& s, float dt) {
                 ImGui::Combo("Reflections", &env.reflections, kRefl, 3);
                 ImGui::Checkbox("Caustics", &env.caustics);
                 ImGui::Checkbox("Bloom", &env.bloom);
+                ImGui::Checkbox("Lens Flare", &env.lensFlare);
+                if (env.lensFlare) {
+                    ImGui::Checkbox("Realistic / Cinema Flare", &env.lensFlareEnhanced);
+                    ImGui::SliderFloat("Flare Intensity", &env.lensFlareIntensity, 0.f, 3.f, "%.2f");
+                }
+                ImGui::Checkbox("Underwater Rays", &env.underwaterRays);
+                if (env.underwaterRays) {
+                    ImGui::SliderFloat("Rays Intensity", &env.underwaterRaysIntensity, 0.f, 3.f, "%.2f");
+                }
                 ImGui::Checkbox("Water Ripples", &env.waterInteraction);
                 ImGui::SliderFloat("Fog Density", &env.fogDensity, 0.f, 0.04f, "%.4f");
                 ImGui::SliderFloat("Exposure", &env.exposure, 0.3f, 2.5f);

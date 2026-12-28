@@ -183,6 +183,11 @@ struct Environment {
     bool  bloom = true;
     float bloomIntensity = 0.30f;
     float bloomThreshold = 1.0f;
+    bool  lensFlare = true;
+    float lensFlareIntensity = 1.0f;
+    bool  lensFlareEnhanced = false;
+    bool  underwaterRays = true;
+    float underwaterRaysIntensity = 1.0f;
     float vignette = 0.15f;
     float filmGrain = 0.f;
     float chromaticAberration = 0.f;
