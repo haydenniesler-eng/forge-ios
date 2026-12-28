@@ -86,8 +86,7 @@ vec3 nightSky(vec3 rd) {
     float star = step(0.9965, h) * smoothstep(0.32, 0.0, length(f)) * (0.5 + 1.5 * hash13(id + 7.7));
     vec3 moonDir = -uSunDir;
     float mu = dot(rd, moonDir);
-    vec3 moon = vec3(0.75, 0.82, 1.0) * smoothstep(0.99955, 0.9998, mu) * 4.0
-              + vec3(0.25, 0.30, 0.45) * pow(max(mu, 0.0), 90.0) * 0.5;
+    vec3 moon = vec3(0.75, 0.82, 1.0) * smoothstep(0.99955, 0.9998, mu) * 3.0;
     return (vec3(star) * vec3(0.9, 0.95, 1.0) * uStarBright + moon) * night;
 }
 
@@ -522,7 +521,7 @@ vec3 evalReflSkyEnv(vec3 ro, vec3 rd, float rough) {
     vec3 sunCol = lightRadiance();
     vec3 ambUp = skyAmbient(vec3(0.0, 1.0, 0.0));
     float discFade = pow(clamp(1.0 - rough * 2.2, 0.0, 1.0), 2.0);
-    vec3 envCol = skyBase(rd) + sunDisc(rd) * discFade + nightSky(rd);
+    vec3 envCol = skyBase(rd) + sunDisc(rd) * discFade + nightSky(rd) * discFade;
 
     if (rd.y < 0.0) {
         float tG = -ro.y / min(rd.y, -0.015);
@@ -652,6 +651,11 @@ bool traceWsScene(vec3 ro, vec3 rd, out int hit, out float bestT, out vec3 hitLP
                 if (ap.x > ap.y && ap.x > ap.z) hitLN = vec3(sign(p.x), 0.0, 0.0);
                 else if (ap.y > ap.z)            hitLN = vec3(0.0, sign(p.y), 0.0);
                 else                             hitLN = vec3(0.0, 0.0, sign(p.z));
+                // Soften sharp box edges on small character-sized limbs so reflected R6 looks beveled
+                if (max(he.x, max(he.y, he.z)) < 1.35) {
+                    vec3 bev = smoothstep(0.76, 1.0, ap) * sign(p) * 0.38;
+                    hitLN = normalize(hitLN + bev);
+                }
             }
         }
     }
@@ -1246,12 +1250,14 @@ void main() {
         refl = skyColor(R);
     }
 
-    // GTA 6-style liquid-diamond sun sparkle road across the wave swells
+    // Sun-only sparkle road across the wave swells (suppressed at night so the moon has no fake reflection streak)
     vec3 H = normalize(V + lightDir());
     float nh = max(dot(N, H), 0.0);
-    float glint = pow(nh, 650.0) * 3.6 + pow(nh, 120.0) * 0.42 + pow(nh, 26.0) * 0.07;
+    float dayGlintMask = smoothstep(-0.02, 0.14, uSunDir.y);
+    float glint = (pow(nh, 650.0) * 3.6 + pow(nh, 120.0) * 0.42 + pow(nh, 26.0) * 0.07) * dayGlintMask;
+    float reflSpillFade = (uSweSpill == 1) ? smoothstep(0.08, 0.34, vSweDepth) : 1.0;
 
-    vec3 col = mix(refracted, refl, F) + lightRadiance() * glint;
+    vec3 col = mix(refracted, refl, F * reflSpillFade) + lightRadiance() * glint;
 
     // Swash-style photographic water optics: clear glass bottom, soft patchy foam clouds, zero worm-lines!
     float f1 = vnoise(vec3(uv * 1.15 + vec2(uTime * 0.08, -uTime * 0.05), uTime * 0.22));

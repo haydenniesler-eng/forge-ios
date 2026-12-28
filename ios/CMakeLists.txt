@@ -36,7 +36,25 @@ FetchContent_Declare(stb
     GIT_TAG        master
     GIT_SHALLOW    TRUE)
 
-FetchContent_MakeAvailable(SDL3 imgui glm stb)
+FetchContent_Declare(json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG        v3.11.3
+    GIT_SHALLOW    TRUE)
+
+FetchContent_Declare(lua
+    GIT_REPOSITORY https://github.com/lua/lua.git
+    GIT_TAG        v5.4.7
+    GIT_SHALLOW    TRUE)
+
+set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(SDL3 imgui glm stb json lua)
+
+file(GLOB LUA_SOURCES ${lua_SOURCE_DIR}/*.c)
+list(FILTER LUA_SOURCES EXCLUDE REGEX "/(lua|luac|onelua|ltests)\\.c$")
+add_library(lua_lib STATIC ${LUA_SOURCES})
+target_include_directories(lua_lib PUBLIC ${lua_SOURCE_DIR})
+set_target_properties(lua_lib PROPERTIES C_STANDARD 99)
+target_compile_definitions(lua_lib PRIVATE LUA_USE_POSIX)
 
 add_library(imgui_ios STATIC
     "${imgui_SOURCE_DIR}/imgui.cpp"
@@ -60,6 +78,8 @@ set(FORGE_ENGINE_SRCS
     "${FORGE_ROOT}/engine/src/Character.cpp"
     "${FORGE_ROOT}/engine/src/Picking.cpp"
     "${FORGE_ROOT}/engine/src/TextureGen.cpp"
+    "${FORGE_ROOT}/engine/src/Serialization.cpp"
+    "${FORGE_ROOT}/engine/src/Script.cpp"
     "${FORGE_ROOT}/engine/src/StbImpl.cpp"
 )
 
@@ -71,6 +91,7 @@ target_include_directories(forge_engine PUBLIC
     "${glm_SOURCE_DIR}"
     "${stb_SOURCE_DIR}"
 )
+target_link_libraries(forge_engine PUBLIC nlohmann_json::nlohmann_json lua_lib)
 target_compile_definitions(forge_engine PUBLIC FORGE_IOS=1 GL_SILENCE_DEPRECATION)
 
 set(IOS_FRAMEWORKS

@@ -36,6 +36,12 @@ jobs:
           curl -fSL -o deps/stb.tar.gz https://github.com/nothings/stb/archive/refs/heads/master.tar.gz
           mkdir -p deps/stb && tar -xzf deps/stb.tar.gz -C deps/stb --strip-components=1
 
+          curl -fSL -o deps/json.tar.gz https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.tar.gz
+          mkdir -p deps/json && tar -xzf deps/json.tar.gz -C deps/json --strip-components=1
+
+          curl -fSL -o deps/lua.tar.gz https://github.com/lua/lua/archive/refs/tags/v5.4.7.tar.gz
+          mkdir -p deps/lua && tar -xzf deps/lua.tar.gz -C deps/lua --strip-components=1
+
       - name: Configure iOS Xcode project
         run: |
           cmake -S ios -B build_ios -G Xcode \
@@ -50,7 +56,9 @@ jobs:
             -DFETCHCONTENT_SOURCE_DIR_SDL3="$PWD/deps/sdl3" \
             -DFETCHCONTENT_SOURCE_DIR_IMGUI="$PWD/deps/imgui" \
             -DFETCHCONTENT_SOURCE_DIR_GLM="$PWD/deps/glm" \
-            -DFETCHCONTENT_SOURCE_DIR_STB="$PWD/deps/stb"
+            -DFETCHCONTENT_SOURCE_DIR_STB="$PWD/deps/stb" \
+            -DFETCHCONTENT_SOURCE_DIR_JSON="$PWD/deps/json" \
+            -DFETCHCONTENT_SOURCE_DIR_LUA="$PWD/deps/lua"
 
       - name: Build ForgePlayer and ForgeEditor (unsigned device arm64)
         run: |

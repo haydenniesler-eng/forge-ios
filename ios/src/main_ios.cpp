@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -27,8 +29,12 @@
 #include "engine/Physics.h"
 #include "engine/Renderer.h"
 #include "engine/Scene.h"
+#include "engine/Script.h"
+#include "engine/Serialization.h"
 #include "engine/TextureGen.h"
 #include "engine/Water.h"
+
+namespace fs = std::filesystem;
 
 using namespace engine;
 
@@ -81,6 +87,28 @@ struct AppState {
     bool prevDirty = true;
     std::string matSaveDir = "generated_materials";
     std::string matStatus;
+    std::string levelName = "my_level";
+    std::string levelStatus;
+    std::string scriptLog;
+    ScriptEngine scripts;
+    Scene playSnapshot;
+    EntityId playPlayerBackup = kNoEntity;
+    float edPanelW = 0.f;
+    // 3D RGB gizmo drag state (0=X red, 1=Y green, 2=Z blue)
+    int gizmoAxis = -1;
+    SDL_FingerID gizmoFinger = 0;
+    glm::vec2 gizmoLast{0.f};
+    glm::vec2 gizmoDir{1.f, 0.f};
+    // Simple on-screen GUI widgets (visible in Play mode)
+    struct GuiWidget {
+        int type = 0; // 0 Label, 1 Button, 2 Bar
+        std::string text = "Hello Forge";
+        float x = 0.5f, y = 0.12f; // normalized 0..1 screen position
+        float w = 180.f, h = 42.f;
+        glm::vec3 color{0.00f, 0.68f, 0.42f};
+    };
+    std::vector<GuiWidget> guiWidgets;
+    int selGuiIdx = -1;
     EntityId selectedId = kNoEntity;
     glm::vec3 editorCamPos{0.f, 11.f, 22.f};
     float editorCamYaw = 0.f;
@@ -246,6 +274,8 @@ void applyTheme(float uiScale) {
     st.ChildRounding = 14.f;
     st.FrameRounding = 10.f;
     st.GrabRounding = 10.f;
+    st.ScrollbarSize = 24.f;
+    st.ScrollbarRounding = 12.f;
     st.WindowPadding = ImVec2(18.f, 14.f);
     st.FramePadding = ImVec2(14.f, 10.f);
     st.ItemSpacing = ImVec2(12.f, 10.f);
@@ -308,6 +338,49 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
 
     if (ev.type == SDL_EVENT_FINGER_DOWN) {
 #ifdef FORGE_EDITOR_MOBILE
+        if (!s.isEditorPlaying && s.showInspector && fx >= (float)s.logW - s.edPanelW - 18.f) {
+            return; // Touch started on the Editor Inspector panel — let ImGui scroll it without moving camera!
+        }
+        // Check 3D RGB gizmo handle hit in Editor viewport (Move/Rotate/Scale)
+        if (!s.isEditorPlaying && s.selectedId != kNoEntity) {
+            if (Entity* sel = s.scene.get(s.selectedId)) {
+                const glm::mat4 vp = s.camera.projection((float)s.width / std::max((float)s.height, 1.f)) * s.camera.view();
+                auto proj = [&](const glm::vec3& wp, glm::vec2& out) -> bool {
+                    glm::vec4 c = vp * glm::vec4(wp, 1.f);
+                    if (c.w <= 0.05f) return false;
+                    glm::vec2 ndc = glm::vec2(c.x, c.y) / c.w;
+                    out = glm::vec2((ndc.x * 0.5f + 0.5f) * (float)s.logW, (0.5f - ndc.y * 0.5f) * (float)s.logH);
+                    return true;
+                };
+                glm::vec2 p0;
+                if (proj(sel->position, p0)) {
+                    const float distCam = glm::length(s.camera.position - sel->position);
+                    const float axisLen = std::clamp(distCam * 0.22f, 2.0f, 10.0f);
+                    const glm::vec3 dirs[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
+                    int bestAxis = -1;
+                    float bestD = 34.f;
+                    glm::vec2 bestDir(1, 0);
+                    for (int a = 0; a < 3; ++a) {
+                        glm::vec2 p1;
+                        if (!proj(sel->position + dirs[a] * axisLen, p1)) continue;
+                        const float d = glm::length(glm::vec2(fx, fy) - p1);
+                        if (d < bestD) {
+                            bestD = d;
+                            bestAxis = a;
+                            glm::vec2 dv = p1 - p0;
+                            bestDir = glm::length(dv) > 1e-3f ? glm::normalize(dv) : glm::vec2(1, 0);
+                        }
+                    }
+                    if (bestAxis >= 0) {
+                        s.gizmoAxis = bestAxis;
+                        s.gizmoFinger = fid;
+                        s.gizmoLast = {fx, fy};
+                        s.gizmoDir = bestDir;
+                        return;
+                    }
+                }
+            }
+        }
         if (!s.isEditorPlaying) {
             const float br = (float)s.logH * 0.068f;
             const glm::vec2 upC(pad + stickR * 2.55f, (float)s.logH - pad - br * 2.4f);
@@ -344,6 +417,19 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
             s.lookLast = {fx, fy};
         }
     } else if (ev.type == SDL_EVENT_FINGER_MOTION) {
+#ifdef FORGE_EDITOR_MOBILE
+        if (s.gizmoAxis >= 0 && fid == s.gizmoFinger) {
+            const glm::vec2 cur(fx, fy);
+            const float projDelta = glm::dot(cur - s.gizmoLast, s.gizmoDir);
+            s.gizmoLast = cur;
+            if (Entity* sel = s.scene.get(s.selectedId)) {
+                if (s.edTool == 0)      sel->position[s.gizmoAxis] += projDelta * 0.05f;
+                else if (s.edTool == 1) sel->rotation[s.gizmoAxis] += projDelta * 0.6f;
+                else                    sel->scale[s.gizmoAxis] = std::max(0.1f, sel->scale[s.gizmoAxis] + projDelta * 0.04f);
+            }
+            return;
+        }
+#endif
         if (s.stickActive && fid == s.stickId) {
             glm::vec2 d(fx - s.stickOrigin.x, s.stickOrigin.y - fy);
             const float len = glm::length(d);
@@ -364,6 +450,12 @@ void handleTouchEvent(AppState& s, const SDL_Event& ev) {
             }
         }
     } else if (ev.type == SDL_EVENT_FINGER_UP) {
+#ifdef FORGE_EDITOR_MOBILE
+        if (s.gizmoAxis >= 0 && fid == s.gizmoFinger) {
+            s.gizmoAxis = -1;
+            return;
+        }
+#endif
         if (s.stickActive && fid == s.stickId) {
             s.stickActive = false;
             s.stickVec = {0.f, 0.f};
@@ -404,6 +496,12 @@ void drawFrame(AppState& s, float dt) {
         ci.facingYaw = s.camera.yaw;
         stepCharacter(s.scene, s.playerId, s.charSt, ci, dt, s.waterTime, &s.impulses);
         s.physics.step(s.scene, dt, s.waterTime, &s.impulses);
+#ifdef FORGE_EDITOR_MOBILE
+        if (s.scripts.running()) {
+            std::set<std::string> emptyKeys;
+            s.scripts.update(dt, emptyKeys, emptyKeys);
+        }
+#endif
     }
 
 #ifdef FORGE_EDITOR_MOBILE
@@ -568,7 +666,26 @@ void drawFrame(AppState& s, float dt) {
         ImGui::SetNextWindowPos(ImVec2(14.f, 14.f), ImGuiCond_Always);
         ImGui::Begin("##TopBtn", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoBackground);
 #ifdef FORGE_EDITOR_MOBILE
-        if (ImGui::Button(s.isEditorPlaying ? "Stop" : "Play", ImVec2(0.f, 34.f * uis))) s.isEditorPlaying = !s.isEditorPlaying;
+        if (ImGui::Button(s.isEditorPlaying ? "Stop" : "Play", ImVec2(0.f, 34.f * uis))) {
+            if (!s.isEditorPlaying) {
+                s.playSnapshot = s.scene;
+                s.playPlayerBackup = s.playerId;
+                s.isEditorPlaying = true;
+                s.scriptLog.clear();
+                s.scripts.start(s.scene, [&](bool isErr, const std::string& msg) {
+                    s.scriptLog += (isErr ? "[ERR] " : "") + msg + "\n";
+                });
+            } else {
+                s.scripts.stop();
+                s.scene = s.playSnapshot;
+                s.playerId = s.playPlayerBackup;
+                s.charSt = CharacterState{};
+                s.physics.reset();
+                s.impulses.clear();
+                s.renderer.resetSwe();
+                s.isEditorPlaying = false;
+            }
+        }
         ImGui::SameLine();
         if (ImGui::Button(s.showInspector ? "Hide Panel" : "Inspector", ImVec2(0.f, 34.f * uis))) s.showInspector = !s.showInspector;
         ImGui::SameLine();
@@ -579,19 +696,64 @@ void drawFrame(AppState& s, float dt) {
         ImGui::End();
 
 #ifdef FORGE_EDITOR_MOBILE
+        // Draw 3D RGB Move/Rotate/Scale gizmo over selected object in Editor mode
+        if (!s.isEditorPlaying && !s.pauseOpen) {
+            if (Entity* sel = s.scene.get(s.selectedId)) {
+                const glm::mat4 vp = s.camera.projection((float)s.width / std::max((float)s.height, 1.f)) * s.camera.view();
+                auto proj = [&](const glm::vec3& wp, ImVec2& out) -> bool {
+                    glm::vec4 c = vp * glm::vec4(wp, 1.f);
+                    if (c.w <= 0.05f) return false;
+                    glm::vec2 ndc = glm::vec2(c.x, c.y) / c.w;
+                    out = ImVec2((ndc.x * 0.5f + 0.5f) * disp.x, (0.5f - ndc.y * 0.5f) * disp.y);
+                    return true;
+                };
+                ImVec2 p0;
+                if (proj(sel->position, p0)) {
+                    const float distCam = glm::length(s.camera.position - sel->position);
+                    const float axisLen = std::clamp(distCam * 0.22f, 2.0f, 10.0f);
+                    const glm::vec3 dirs[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
+                    const ImU32 cols[3] = {IM_COL32(255, 65, 65, 255), IM_COL32(65, 235, 95, 255), IM_COL32(65, 145, 255, 255)};
+                    const char* lbls[3] = {"X", "Y", "Z"};
+                    for (int a = 0; a < 3; ++a) {
+                        ImVec2 p1;
+                        if (!proj(sel->position + dirs[a] * axisLen, p1)) continue;
+                        dl->AddLine(p0, p1, cols[a], (s.gizmoAxis == a) ? 6.f : 4.f);
+                        if (s.edTool == 2)      dl->AddRectFilled(ImVec2(p1.x - 8, p1.y - 8), ImVec2(p1.x + 8, p1.y + 8), cols[a]);
+                        else if (s.edTool == 1) dl->AddCircle(p1, 9.f, cols[a], 16, 3.f);
+                        else                    dl->AddCircleFilled(p1, 9.f, cols[a], 16);
+                        dl->AddText(ImVec2(p1.x + 11, p1.y - 7), cols[a], lbls[a]);
+                    }
+                }
+            }
+        }
+        // Render user-created GUI widgets during Play mode
+        if (s.isEditorPlaying && !s.pauseOpen) {
+            for (size_t i = 0; i < s.guiWidgets.size(); ++i) {
+                const auto& gw = s.guiWidgets[i];
+                ImVec2 pos(gw.x * disp.x - gw.w * 0.5f, gw.y * disp.y - gw.h * 0.5f);
+                ImU32 bg = IM_COL32((int)(gw.color.r * 255), (int)(gw.color.g * 255), (int)(gw.color.b * 255), 225);
+                if (gw.type == 0) {
+                    ImVec2 ts = ImGui::CalcTextSize(gw.text.c_str());
+                    dl->AddText(ImVec2(gw.x * disp.x - ts.x * 0.5f, gw.y * disp.y - ts.y * 0.5f), bg, gw.text.c_str());
+                } else {
+                    dl->AddRectFilled(pos, ImVec2(pos.x + gw.w, pos.y + gw.h), bg, 10.f);
+                    ImVec2 ts = ImGui::CalcTextSize(gw.text.c_str());
+                    dl->AddText(ImVec2(pos.x + (gw.w - ts.x) * 0.5f, pos.y + (gw.h - ts.y) * 0.5f), IM_COL32(255, 255, 255, 255), gw.text.c_str());
+                }
+            }
+        }
         if (s.showInspector && !s.isEditorPlaying && !s.pauseOpen) {
-            const float pw = std::min(disp.x * 0.40f, 350.f * uis);
+            const float pw = std::min(disp.x * 0.42f, 360.f * uis);
+            s.edPanelW = pw;
             ImGui::SetNextWindowPos(ImVec2(disp.x - pw - 10.f, 10.f), ImGuiCond_Always);
             ImGui::SetNextWindowSize(ImVec2(pw, disp.y - 20.f), ImGuiCond_Always);
             ImGui::Begin("##MobEdPanel", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
             ImGui::TextColored(ImVec4(0.00f, 0.85f, 0.52f, 1.f), "FORGE EDITOR");
-            if (ImGui::Button("Scene"))  s.edTab = 0;
-            ImGui::SameLine();
-            if (ImGui::Button("Mat"))    s.edTab = 1;
-            ImGui::SameLine();
-            if (ImGui::Button("Script")) s.edTab = 2;
-            ImGui::SameLine();
-            if (ImGui::Button("Sky"))    s.edTab = 3;
+            if (ImGui::SmallButton("Scene"))  s.edTab = 0; ImGui::SameLine();
+            if (ImGui::SmallButton("Mat"))    s.edTab = 1; ImGui::SameLine();
+            if (ImGui::SmallButton("Script")) s.edTab = 2; ImGui::SameLine();
+            if (ImGui::SmallButton("GUI"))    s.edTab = 4; ImGui::SameLine();
+            if (ImGui::SmallButton("Sky"))    s.edTab = 3;
             ImGui::Separator();
 
             if (s.edTab == 0) {
@@ -646,11 +808,44 @@ void drawFrame(AppState& s, float dt) {
                 spawnShape("+Plane",  "Plane",    Shape::Plane,    {0,1.2f,0}, {8,1,8}, true);
                 ImGui::Separator();
 
+                ImGui::TextDisabled("SAVE / LOAD LEVEL");
+                char lbuf[64];
+                std::snprintf(lbuf, sizeof(lbuf), "%s", s.levelName.c_str());
+                if (ImGui::InputText("##LvlName", lbuf, sizeof(lbuf))) s.levelName = lbuf;
+                if (ImGui::Button("Save Level")) {
+                    char* pref = SDL_GetPrefPath("Forge", "Levels");
+                    std::string dir = pref ? std::string(pref) : ".";
+                    if (pref) SDL_free(pref);
+                    std::string path = dir + s.levelName + ".forge.json";
+                    std::string err;
+                    if (saveScene(s.scene, path, err)) s.levelStatus = "Saved " + s.levelName;
+                    else s.levelStatus = "Err: " + err;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Load Level")) {
+                    char* pref = SDL_GetPrefPath("Forge", "Levels");
+                    std::string dir = pref ? std::string(pref) : ".";
+                    if (pref) SDL_free(pref);
+                    std::string path = dir + s.levelName + ".forge.json";
+                    std::string err;
+                    if (loadScene(s.scene, path, err)) {
+                        s.playerId = s.scene.findByName(s.scene.root(), "Player");
+                        s.selectedId = kNoEntity;
+                        s.physics.reset();
+                        s.renderer.resetSwe();
+                        s.levelStatus = "Loaded " + s.levelName;
+                    } else s.levelStatus = "Err: " + err;
+                }
+                if (!s.levelStatus.empty()) ImGui::TextDisabled("%s", s.levelStatus.c_str());
+                ImGui::Separator();
+
                 ImGui::TextDisabled("EXPLORER");
                 ImGui::BeginChild("##MobExp", ImVec2(-1.f, disp.y * 0.22f), true);
                 s.scene.forEach([&](const Entity& e) {
                     if (e.id == s.scene.root() || e.parent != s.scene.root()) return;
+                    ImGui::PushID((int)e.id);
                     if (ImGui::Selectable(e.name.c_str(), e.id == s.selectedId)) s.selectedId = e.id;
+                    ImGui::PopID();
                 });
                 ImGui::EndChild();
 
@@ -826,6 +1021,38 @@ void drawFrame(AppState& s, float dt) {
                     }
                     ImGui::PopStyleColor();
                     if (!s.matStatus.empty()) ImGui::TextDisabled("%s", s.matStatus.c_str());
+
+                    ImGui::Separator();
+                    ImGui::TextDisabled("CUSTOM MATERIAL IMAGES");
+                    char* pref = SDL_GetPrefPath("Forge", s.matSaveDir.empty() ? "generated_materials" : s.matSaveDir.c_str());
+                    if (pref) {
+                        std::string dir(pref);
+                        SDL_free(pref);
+                        std::error_code ec;
+                        int shown = 0;
+                        if (fs::exists(dir, ec)) {
+                            for (const auto& entry : fs::directory_iterator(dir, ec)) {
+                                if (!entry.is_regular_file()) continue;
+                                std::string ext = entry.path().extension().string();
+                                if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".PNG" && ext != ".JPG") continue;
+                                std::string fn = entry.path().filename().string();
+                                ImGui::PushID(fn.c_str());
+                                if (ImGui::SmallButton(("Apply " + fn).c_str())) {
+                                    Material* cur = sel->material ? s.scene.findMaterial(sel->material) : nullptr;
+                                    Material m = cur ? *cur : Material{};
+                                    m.name = fn;
+                                    m.texturePath = entry.path().string();
+                                    m.roughness = sel->roughness;
+                                    m.metallic = sel->metallic;
+                                    sel->material = s.scene.addMaterial(m);
+                                    s.matStatus = "Image: " + fn;
+                                }
+                                ImGui::PopID();
+                                if (++shown >= 8) break;
+                            }
+                        }
+                        if (shown == 0) ImGui::TextDisabled("No PNG/JPG files yet. Generate one above!");
+                    }
                 }
             } else if (s.edTab == 2) {
                 Entity* sel = s.scene.get(s.selectedId);
@@ -838,22 +1065,60 @@ void drawFrame(AppState& s, float dt) {
                         if (ImGui::Button("+ Attach New Script", ImVec2(-1.f, 34.f * uis))) {
                             ScriptAsset ns;
                             ns.name = sel->name + "Script";
-                            ns.source = "-- Forge Lua Script\nfunction update(dt)\n  -- rotate(0, 45 * dt, 0)\nend\n";
+                            ns.source = "function onStart()\n  -- runs when Play starts\nend\n\nfunction onUpdate(dt)\n  -- self.rotY = self.rotY + 60 * dt\nend\n";
                             sel->script = s.scene.addScript(ns);
                         }
                     } else {
                         ImGui::TextColored(ImVec4(0.00f, 0.85f, 0.52f, 1.f), "%s", sa->name.c_str());
-                        if (ImGui::SmallButton("Spin")) sa->source = "function update(dt)\n  rotate(0, 60 * dt, 0)\nend\n";
+                        if (ImGui::SmallButton("Spin")) sa->source = "function onUpdate(dt)\n  self.rotY = self.rotY + 60 * dt\nend\n";
                         ImGui::SameLine();
-                        if (ImGui::SmallButton("Bounce")) sa->source = "local t = 0\nfunction update(dt)\n  t = t + dt\n  move(0, math.sin(t * 4) * dt * 2, 0)\nend\n";
+                        if (ImGui::SmallButton("Bounce")) sa->source = "local t = 0\nlocal y0 = 2\nfunction onStart()\n  y0 = self.y\nend\nfunction onUpdate(dt)\n  t = t + dt\n  self.y = y0 + math.sin(t * 4) * 1.2\nend\n";
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Check")) {
+                            std::string err;
+                            if (ScriptEngine::check(sa->source, err)) s.scriptLog = "Syntax OK!";
+                            else s.scriptLog = "[ERR] " + err;
+                        }
                         ImGui::SameLine();
                         if (ImGui::SmallButton("Detach")) sel->script = 0;
-                        char sbuf[1024];
+                        char sbuf[2048];
                         std::snprintf(sbuf, sizeof(sbuf), "%s", sa->source.c_str());
-                        if (ImGui::InputTextMultiline("##ScriptSrc", sbuf, sizeof(sbuf), ImVec2(-1.f, disp.y * 0.45f))) {
+                        if (ImGui::InputTextMultiline("##ScriptSrc", sbuf, sizeof(sbuf), ImVec2(-1.f, disp.y * 0.36f))) {
                             sa->source = sbuf;
                         }
+                        if (!s.scriptLog.empty()) ImGui::TextWrapped("%s", s.scriptLog.c_str());
                     }
+                }
+            } else if (s.edTab == 4) {
+                ImGui::TextDisabled("ON-SCREEN GUI / HUD (SHOWN IN PLAY)");
+                if (ImGui::Button("+ Label"))  { AppState::GuiWidget w; w.type = 0; w.text = "Score: 0"; s.guiWidgets.push_back(w); s.selGuiIdx = (int)s.guiWidgets.size() - 1; }
+                ImGui::SameLine();
+                if (ImGui::Button("+ Button")) { AppState::GuiWidget w; w.type = 1; w.text = "Press Me"; s.guiWidgets.push_back(w); s.selGuiIdx = (int)s.guiWidgets.size() - 1; }
+                ImGui::SameLine();
+                if (ImGui::Button("+ Bar"))    { AppState::GuiWidget w; w.type = 2; w.text = "HP"; w.h = 26.f; s.guiWidgets.push_back(w); s.selGuiIdx = (int)s.guiWidgets.size() - 1; }
+                ImGui::Separator();
+                for (int i = 0; i < (int)s.guiWidgets.size(); ++i) {
+                    ImGui::PushID(10000 + i);
+                    if (ImGui::Selectable(s.guiWidgets[i].text.c_str(), s.selGuiIdx == i)) s.selGuiIdx = i;
+                    ImGui::PopID();
+                }
+                if (s.selGuiIdx >= 0 && s.selGuiIdx < (int)s.guiWidgets.size()) {
+                    auto& gw = s.guiWidgets[s.selGuiIdx];
+                    ImGui::Separator();
+                    char gbuf[64];
+                    std::snprintf(gbuf, sizeof(gbuf), "%s", gw.text.c_str());
+                    if (ImGui::InputText("Text", gbuf, sizeof(gbuf))) gw.text = gbuf;
+                    ImGui::SliderFloat("Pos X", &gw.x, 0.f, 1.f);
+                    ImGui::SliderFloat("Pos Y", &gw.y, 0.f, 1.f);
+                    ImGui::SliderFloat("Width", &gw.w, 40.f, 400.f);
+                    ImGui::SliderFloat("Height", &gw.h, 16.f, 140.f);
+                    ImGui::ColorEdit3("Color", &gw.color.x);
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.18f, 0.20f, 1.f));
+                    if (ImGui::Button("Delete GUI")) {
+                        s.guiWidgets.erase(s.guiWidgets.begin() + s.selGuiIdx);
+                        s.selGuiIdx = -1;
+                    }
+                    ImGui::PopStyleColor();
                 }
             } else {
                 Environment& env = s.scene.environment;
